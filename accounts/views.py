@@ -26,8 +26,8 @@ from .roles import (
     ROLE_ADMIN,
     ROLE_CASHIER,
     ROLE_CUSTOMER,
-    assign_role,
     primary_role,
+    set_role,
 )
 from .security import log_event
 
@@ -103,7 +103,7 @@ def register(request):
         if form.is_valid():
             user = form.save()
             # Setiap pendaftar baru otomatis menjadi Customer (Django Group).
-            assign_role(user, ROLE_CUSTOMER)
+            set_role(user, ROLE_CUSTOMER)
             ratelimit.register_bump(ip)
             log_event(
                 request,
@@ -488,9 +488,8 @@ def admin_user_add(request):
     if request.method == "POST":
         if form.is_valid():
             new_user = form.save(commit=True)
-            assign_role(new_user, selected_role, exclusive=True)
-            new_user.is_staff = selected_role == ROLE_ADMIN
-            new_user.save(update_fields=["is_staff"])
+            # set_role menegakkan invariant is_staff mengikuti role Admin.
+            set_role(new_user, selected_role, exclusive=True)
             log_event(
                 request,
                 SecurityEvent.REGISTER_SUCCESS,
@@ -611,10 +610,13 @@ def admin_user_manage(request, user_id):
             elif profile_form.is_valid():
                 user_obj = profile_form.save(commit=False)
                 user_obj.is_active = want_active
-                if not user_obj.is_superuser:
-                    user_obj.is_staff = new_role == ROLE_ADMIN
                 user_obj.save()
-                assign_role(user_obj, new_role, exclusive=True)
+                # Sebelumnya blok `if not user_obj.is_superuser:` melewati
+                # penurunan is_staff pada superuser, dan assign_role sama
+                # sekali tidak menyentuh is_superuser — akibatnya akun yang
+                # sudah diturunkan ke Customer tetap masuk /admin/ (temuan C3).
+                # set_role menegakkan kedua invarian sekaligus.
+                set_role(user_obj, new_role, exclusive=True)
                 messages.success(
                     request,
                     f"Data & role akun @{user_obj.username} ({new_role}) berhasil disimpan.",

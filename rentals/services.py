@@ -358,22 +358,53 @@ STOCK_OUT_STATUSES = {RentalOrder.Status.DIKONFIRMASI, RentalOrder.Status.DIAMBI
 STOCK_IN_STATUSES = {RentalOrder.Status.KEMBALI, RentalOrder.Status.DIBATALKAN}
 
 
+def _order_quantities(order: RentalOrder) -> dict:
+    """Jumlah unit per product_id untuk SELURUH baris order.
+
+    Temuan H2: `_deduct_stock()` memeriksa stok PER BARIS sedangkan
+    `cart_is_valid()` memeriksa AGREGAT per product_id — dua implementasi
+    berbeda untuk invarian yang sama. Satu produk bisa muncul sebagai dua
+    baris order (slot tanggal berbeda), jadi cek per-baris memberi pesan
+    yang menyesatkan ("tersedia 1, dibutuhkan 2" padahal total dibutuhkan 4).
+    Fungsi ini menyatukan sumber kebenaran agregat untuk jalur konfirmasi.
+    """
+    totals: dict = {}
+    for item in order.items.all():
+        totals[item.product_id] = totals.get(item.product_id, 0) + item.quantity
+    return totals
+
+
 def _deduct_stock(order: RentalOrder, actor=None):
-    for item in order.items.select_related("product"):
-        product = Product.objects.select_for_update().get(pk=item.product_id)
-        if product.available_stock < item.quantity:
+    quantities = _order_quantities(order)
+    if not quantities:
+        return
+
+    # Satu query + urut pk: urutan kunci deterministik sehingga dua order yang
+    # memotong stok produk berbeda tidak saling menunggu secara acak (deadlock).
+    products = {
+        p.pk: p
+        for p in Product.objects.select_for_update()
+        .filter(pk__in=quantities)
+        .order_by("pk")
+    }
+
+    for product_id, need in sorted(quantities.items()):
+        product = products.get(product_id)
+        if product is None:
+            raise StockError("Peralatan pada pesanan ini sudah tidak terdaftar.")
+        if product.available_stock < need:
             raise StockError(
-                f"Stok {product.name} tidak cukup "
-                f"(tersedia {product.available_stock}, dibutuhkan {item.quantity})."
+                f"Stok {product.name} tidak cukup untuk pesanan ini "
+                f"(tersedia {product.available_stock}, dibutuhkan {need} unit)."
             )
         before = product.available_stock
-        product.available_stock = before - item.quantity
+        product.available_stock = before - need
         product.save(update_fields=["available_stock", "updated_at"])
         InventoryLog.objects.create(
             product=product,
             changed_by=actor if getattr(actor, "is_authenticated", False) else None,
             action=InventoryLog.Action.RENTED,
-            quantity_change=-item.quantity,
+            quantity_change=-need,
             stock_before=before,
             stock_after=product.available_stock,
             notes=f"Order {order.order_code}",

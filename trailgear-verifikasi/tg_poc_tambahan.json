@@ -1,0 +1,127 @@
+[
+  {
+    "code": "C1b",
+    "title": "Login sukses di /admin/login/ tidak menghasilkan SecurityEvent",
+    "severity": "TINGGI",
+    "expected_secure": "setiap login (berhasil/gagal) di /admin/login/ tercatat sebagai SecurityEvent",
+    "observed": "login_ok=True delta_SecurityEvent=0",
+    "verdict": "CONFIRMED",
+    "evidence": {
+      "login_ok": true,
+      "events_before": 405,
+      "events_after": 405
+    }
+  },
+  {
+    "code": "C2",
+    "title": "Account lockout dilewati total oleh /admin/login/",
+    "severity": "KRITIS",
+    "expected_secure": "akun terkunci menolak SEMUA jalur autentikasi (termasuk /admin/login/)",
+    "observed": "locked=True counter=10 | /login/ ditolak=True sesi_kustom_hidup=True | /admin/login/ MASUK=True",
+    "verdict": "CONFIRMED",
+    "evidence": {
+      "locked": true,
+      "failed_login_attempts": 10,
+      "custom_path_rejected": true,
+      "custom_session_created": false,
+      "admin_path_bypassed": true
+    }
+  },
+  {
+    "code": "C3",
+    "title": "Downgrade role Admin -> Customer menyisakan is_staff / is_superuser",
+    "severity": "KRITIS",
+    "expected_secure": "setelah downgrade: groups={Customer}, is_staff=False, is_superuser=False, /admin/ ditolak",
+    "observed": "sebelum={'is_staff': True, 'is_superuser': True, 'groups': ['Admin']} | sesudah={'is_staff': True, 'is_superuser': True, 'groups': ['Customer']} | akses /admin/=True | daftar pesanan PII=True",
+    "verdict": "CONFIRMED",
+    "evidence": {
+      "before": {
+        "is_staff": true,
+        "is_superuser": true,
+        "groups": [
+          "Admin"
+        ]
+      },
+      "after": {
+        "is_staff": true,
+        "is_superuser": true,
+        "groups": [
+          "Customer"
+        ]
+      },
+      "admin_access": true,
+      "pii_list": true
+    }
+  },
+  {
+    "code": "H5",
+    "title": "Endpoint bukti bayar tanpa Cache-Control: no-store (berkas sensitif bisa disimpan browser/proxy)",
+    "severity": "TINGGI",
+    "expected_secure": "Cache-Control memuat no-store/private untuk berkas bukti bayar",
+    "observed": "upload=302/302 | payment_proofs/2026/11/a66e5d8f30ad4ad280c31400217f8484.png -> payment_proofs/2026/11/5b1d1fc668824f3aad7c3a3e5aad2205.png | berkas_lama_masih_ada=False | Cache-Control='<tidak ada>' | berkas_di_disk=2 dirujuk_DB=2",
+    "verdict": "CONFIRMED",
+    "evidence": {
+      "upload_codes": [
+        302,
+        302
+      ],
+      "first_name": "payment_proofs/2026/11/a66e5d8f30ad4ad280c31400217f8484.png",
+      "second_name": "payment_proofs/2026/11/5b1d1fc668824f3aad7c3a3e5aad2205.png",
+      "old_file_still_on_disk": false,
+      "cache_control": "<tidak ada>",
+      "files_on_disk": 2,
+      "referenced_in_db": 2
+    }
+  },
+  {
+    "code": "M7",
+    "title": "Enumerasi kode booking via fallback icontains + NIK/telepon penuh di JSON",
+    "severity": "SEDANG",
+    "expected_secure": "lookup hanya menerima kode utuh/NIK 16 digit; NIK dimasking",
+    "observed": "4/4 tebakan parsial ('TG-') mengembalikan kode order + NIK 16 digit",
+    "verdict": "CONFIRMED",
+    "evidence": {
+      "probes": [
+        {
+          "q": "TG-",
+          "ok": true,
+          "order_code": "TG-20261119-U6WA",
+          "nik": "3201234567890001",
+          "phone": "081234567890"
+        },
+        {
+          "q": "TG-2",
+          "ok": true,
+          "order_code": "TG-20261119-U6WA",
+          "nik": "3201234567890001",
+          "phone": "081234567890"
+        },
+        {
+          "q": "TG-20",
+          "ok": true,
+          "order_code": "TG-20261119-U6WA",
+          "nik": "3201234567890001",
+          "phone": "081234567890"
+        },
+        {
+          "q": "TG-2026",
+          "ok": true,
+          "order_code": "TG-20261119-U6WA",
+          "nik": "3201234567890001",
+          "phone": "081234567890"
+        }
+      ]
+    }
+  },
+  {
+    "code": "H2",
+    "title": "Pemeriksaan stok saat konfirmasi per-item, bukan agregat per produk",
+    "severity": "TINGGI",
+    "expected_secure": "satu sumber kebenaran: agregasi per product_id (seperti cart_is_valid)",
+    "observed": "_deduct_stock memakai loop per item tanpa agregasi=True",
+    "verdict": "CONFIRMED",
+    "evidence": {
+      "snippet": "def _deduct_stock(order: RentalOrder, actor=None):\n    for item in order.items.select_related(\"product\"):\n        product = Product.objects.select_for_update().get(pk=item.product_id)\n        if product.available_stock < item.quantity:\n            raise StockError(\n                f\"Stok {product.na"
+    }
+  }
+]

@@ -40,6 +40,14 @@ class EmailOrUsernameBackend(ModelBackend):
             UserModel().set_password(password)
             return None
 
+        # Account lockout di sini = temuan C2 (tembusan /admin/login/).
+        # Sebelumnya locked_until hanya dicek di accounts/views.py:login_view,
+        # sehingga jalur lain (AdminSite.login -> AuthenticationForm ->
+        # authenticate()) menerima password benar walau akun terkunci.
+        # Menolak di sini membuat semua pemanggil authenticate() ikut terlindungi.
+        if user.is_locked:
+            return None
+
         if user.check_password(password) and self.user_can_authenticate(user):
             return user
         return None

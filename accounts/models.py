@@ -182,6 +182,7 @@ class SecurityEvent(models.Model):
     ORDER_CANCELLED = "ORDER_CANCELLED"
     ORDER_APPROVED = "ORDER_APPROVED"
     MAKER_CHECKER_VIOLATION = "MAKER_CHECKER_VIOLATION"
+    PII_REVEALED = "PII_REVEALED"
 
     EVENT_CHOICES = [
         (REGISTER_SUCCESS, "Register berhasil"),
@@ -202,6 +203,7 @@ class SecurityEvent(models.Model):
         (ORDER_CANCELLED, "Pesanan dibatalkan pelanggan"),
         (ORDER_APPROVED, "Pesanan diverifikasi/disetujui checker"),
         (MAKER_CHECKER_VIOLATION, "Pelanggaran pemisahan role Maker-Checker"),
+        (PII_REVEALED, "Data pribadi (NIK/telepon) diakses staf"),
     ]
 
     STATUS_SUCCESS = "SUCCESS"

@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bukti Screenshot — Verifikasi Kerentanan TrailGearRent</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.65 -apple-system, "Segoe UI", Roboto, sans-serif;
+         background:#0b1020; color:#e6edf3; }
+  header { padding:34px 28px 22px; border-bottom:1px solid #21262d;
+           background:linear-gradient(180deg,#111a2e,#0b1020); }
+  h1 { margin:0 0 6px; font-size:26px; letter-spacing:-.3px; }
+  .meta { color:#8b949e; font-size:14px; }
+  .badges { margin-top:14px; display:flex; gap:8px; flex-wrap:wrap; }
+  .badge { font:12px/1 ui-monospace,monospace; padding:6px 10px; border-radius:999px;
+           background:#1f2a44; color:#9ecbff; border:1px solid #2d4a77; }
+  main { max-width:1180px; margin:0 auto; padding:26px 20px 80px; }
+  table.sum { width:100%; border-collapse:collapse; margin:10px 0 34px; font-size:14px; }
+  table.sum th, table.sum td { border:1px solid #21262d; padding:9px 11px; text-align:left; }
+  table.sum th { background:#161b22; color:#8b949e; font-weight:600; }
+  .sev { font:12px ui-monospace,monospace; padding:2px 8px; border-radius:999px; }
+  .krit { background:#4a1113; color:#ff7b72; border:1px solid #f85149; }
+  .ting { background:#3d2b08; color:#ffa657; border:1px solid #d29922; }
+  .sed  { background:#2b2b0b; color:#e3b341; border:1px solid #9e6a03; }
+  .ok   { color:#7ee787; }
+  section { margin:0 0 42px; }
+  h2 { font-size:19px; margin:0 0 4px; }
+  h2 .n { color:#7ee787; font-family:ui-monospace,monospace; }
+  .lead { color:#8b949e; font-size:14px; margin:0 0 16px; }
+  figure { margin:0 0 20px; border:1px solid #21262d; border-radius:10px; overflow:hidden;
+           background:#0d1117; }
+  figure img { display:block; width:100%; height:auto; }
+  figcaption { padding:9px 13px; font:13px ui-monospace,monospace; color:#8b949e;
+               border-top:1px solid #21262d; background:#11161f; }
+  code, pre { font-family:ui-monospace,SFMono-Regular,monospace; font-size:13px; }
+  pre { background:#161b22; padding:14px; border-radius:8px; overflow-x:auto;
+        border:1px solid #21262d; white-space:pre-wrap; }
+  .note { border-left:3px solid #d29922; background:#1c1a10; padding:12px 16px;
+          border-radius:0 8px 8px 0; font-size:14px; margin:16px 0; }
+  footer { border-top:1px solid #21262d; padding:22px; color:#6e7681; font-size:13px;
+           text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Bukti Screenshot — Verifikasi Kerentanan TrailGearRent</h1>
+  <div class="meta">Target <code>http://127.0.0.1:8010</code> · Django 6.1.3 · PostgreSQL 17.10 · DEBUG=True · 26 November 2026</div>
+  <div class="meta">Metode: skill <code>campranger-lab-exploit</code> (nol perubahan kode) + <code>agent-browser</code> v0.43.0 · Chrome for Testing 157</div>
+  <div class="badges">
+    <span class="badge">6/6 terkonfirmasi</span>
+    <span class="badge">2 KRITIS · 3 TINGGI · 1 SEDANG</span>
+    <span class="badge">237 test OK</span>
+    <span class="badge">state dipulihkan</span>
+  </div>
+</header>
+
+<main>
+  <table class="sum">
+    <thead><tr><th>#</th><th>Temuan</th><th>Sev</th><th>Bukti</th></tr></thead>
+    <tbody>
+      <tr><td>C2</td><td><code>/admin/login/</code> menembus account lockout</td><td><span class="sev krit">KRITIS</span></td><td>01, 02</td></tr>
+      <tr><td>C3</td><td>Downgrade role tidak mencabut <code>is_staff</code>/<code>is_superuser</code></td><td><span class="sev krit">KRITIS</span></td><td>03a–03d</td></tr>
+      <tr><td>C1b</td><td>Login sukses <code>/admin/login/</code> tanpa <code>SecurityEvent</code></td><td><span class="sev ting">TINGGI</span></td><td>06</td></tr>
+      <tr><td>H5</td><td>Endpoint bukti bayar tanpa <code>Cache-Control</code></td><td><span class="sev ting">TINGGI</span></td><td>05</td></tr>
+      <tr><td>H2</td><td>Validasi stok per-item, bukan agregat</td><td><span class="sev ting">TINGGI</span></td><td>07</td></tr>
+      <tr><td>M7</td><td>Enumerasi kode booking + NIK penuh</td><td><span class="sev sed">SEDANG</span></td><td>04</td></tr>
+    </tbody>
+  </table>
+
+  <section>
+    <h2><span class="n">C2</span> — Account lockout dilewati <code>/admin/login/</code></h2>
+    <p class="lead">Akun <code>admin</code> dikunci (10 gagal, counter DB). Password benar ditolak di <code>/login/</code>, tetapi diterima di <code>/admin/login/</code>.</p>
+    <figure>
+      <img src="screenshot/01-lockout-ditolak-login.png" alt="Lockout ditolak di /login/">
+      <figcaption>01 — <code>/login/</code>: “Akun sementara tidak dapat digunakan. Silakan coba lagi nanti.”</figcaption>
+    </figure>
+    <figure>
+      <img src="screenshot/02-lockout-dilewati-admin-dashboard.png" alt="Masuk ke admin dashboard saat akun terkunci">
+      <figcaption>02 — kredensial yang sama lewat <code>/admin/login/</code> → masuk <b>Administrasi situs</b>. DB saat itu: <code>is_locked=True</code>, <code>failed_login_attempts=10</code>.</figcaption>
+    </figure>
+    <div class="note"><b>Mekanisme:</b> <code>register_failed_login()</code> hanya dipanggil di <code>accounts/views.py:228</code>; <code>AdminSite.login()</code> memakai <code>authenticate()</code> yang tidak membaca <code>locked_until</code>.</div>
+  </section>
+
+  <section>
+    <h2><span class="n">C3</span> — Downgrade role menyisakan privilege</h2>
+    <p class="lead">Admin lama (<code>is_staff=True</code>, <code>is_superuser=True</code>) diturunkan ke <code>Customer</code> lewat UI. Group berubah, privilege tidak.</p>
+    <figure><img src="screenshot/03a-role-siti-jadi-customer.png" alt="Role siti menjadi Customer">
+      <figcaption>03a — UI Kelola @siti: Role Akun (RBAC) sudah <b>Customer</b> setelah disimpan.</figcaption></figure>
+    <figure><img src="screenshot/03b-siti-customer-masuk-admin.png" alt="siti masuk admin site">
+      <figcaption>03b — <code>siti</code> login ke <code>/admin/login/</code> → masuk <b>Administrasi situs</b>.</figcaption></figure>
+    <figure><img src="screenshot/03d-siti-login-terlihat.png" alt="Header selamat datang siti">
+      <figcaption>03d — header admin: “SELAMAT DATANG, SITI.” (bukti akun yang login).</figcaption></figure>
+    <figure><img src="screenshot/03c-siti-akses-NIK-order.png" alt="NIK terlihat oleh siti">
+      <figcaption>03c — siti membuka <b>Ubah Pesanan Sewa</b>: NIK <code>3201234567890001</code> dan WhatsApp <code>081234567890</code> terbuka.</figcaption></figure>
+    <div class="note"><b>Mekanisme:</b> <code>accounts/views.py:614-616</code> + <code>assign_role()</code> hanya menyentuh <code>groups</code>; <code>is_superuser</code> tidak pernah diturunkan di jalur mana pun.</div>
+  </section>
+
+  <section>
+    <h2><span class="n">C1b</span> — Login admin sukses pun tidak tercatat</h2>
+    <figure><img src="screenshot/06-c1b-tanpa-audit-event.png" alt="Delta SecurityEvent 0">
+      <figcaption>06 — login admin sukses (302) dan dashboard 200, tetapi <code>SecurityEvent</code> tetap 435 → 435 (delta 0).</figcaption></figure>
+  </section>
+
+  <section>
+    <h2><span class="n">H5</span> — Bukti bayar tanpa <code>Cache-Control</code></h2>
+    <figure><img src="screenshot/05-bukti-bayar-tanpa-cache-control.png" alt="Header tanpa Cache-Control">
+      <figcaption>05 — header respons nyata dibaca browser untuk <code>GET /orders/TG-20261119-L4FH/proof/</code>: HTTP 200, <b>Cache-Control tidak dikirim</b>.</figcaption></figure>
+    <div class="note"><b>Koreksi jujur:</b> dugaan <i>orphan file</i> gugur — uji unggah-ulang menunjukkan berkas lama benar-benar terhapus (<code>old_file_still_on_disk=False</code>). Yang berdiri hanya masalah header cache.</div>
+  </section>
+
+  <section>
+    <h2><span class="n">M7</span> — Enumerasi kode booking + NIK</h2>
+    <figure><img src="screenshot/04-enumerasi-kode-NIK.png" alt="Lookup dengan TG- menampilkan NIK">
+      <figcaption>04 — kasir mengetik <b>“TG-”</b> (3 karakter) → order, NIK 16 digit, dan nomor WhatsApp langsung tampil.</figcaption></figure>
+  </section>
+
+  <section>
+    <h2><span class="n">H2</span> — Dua implementasi validasi stok</h2>
+    <figure><img src="screenshot/07-h2-validasi-stok-per-item.png" alt="Perbandingan kode validasi stok">
+      <figcaption>07 — <code>_deduct_stock()</code> per item vs <code>cart_is_valid()</code> agregat per <code>product_id</code>.</figcaption></figure>
+  </section>
+
+  <section>
+    <h2>Saran perbaikan</h2>
+    <pre>1. accounts/backends.py        → lockout + log_event di authenticate() (semua jalur)
+2. config/urls.py:14           → override AdminSite.login() atau redirect /admin/ → /login/
+3. accounts/roles.py + views   → set_role_atomic(): is_staff=(role==Admin), is_superuser ditutup
+4. rentals/views.py:487        → response["Cache-Control"] = "private, no-store"
+5. rentals/views.py:592        → hapus fallback icontains, masking NIK, audit baca
+6. rentals/services.py:361     → agregasi stok per product_id + validasi inline admin</pre>
+  </section>
+
+  <section>
+    <h2>Artefak</h2>
+    <pre>README.md              laporan lengkap
+index.html             halaman ini
+screenshot/*.png       10 tangkapan layar terverifikasi
+poc_tambahan.py        skrip PoC 6 modul (runnable)
+tg_poc_tambahan.json   hasil mesin</pre>
+  </section>
+</main>
+
+<footer>Hanya untuk instance lokal 127.0.0.1:8010 dengan data uji · nol perubahan kode aplikasi</footer>
+</body>
+</html>

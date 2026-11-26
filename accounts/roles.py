@@ -47,6 +47,35 @@ def ensure_roles():
     return groups
 
 
+def set_role(user, role_name, exclusive=True):
+    """Set role utama SEKALIGUS menegakkan invariant privilege (temuan C3).
+
+    ``assign_role()`` hanya menyentuh tabel group; kolom ``is_staff`` /
+    ``is_superuser`` tidak pernah ikut diturunkan. Akibatnya admin yang
+    diturunkan ke Customer tetap bisa masuk Django Admin (bukti runtime:
+    siti tetap is_staff=True, is_superuser=True setelah downgrade).
+    Invarian yang ditegakkan di sini:
+      - ``is_staff``  == (role utama == Admin)
+      - ``is_superuser`` hanya boleh hidup selama role utama == Admin
+        (dicabut otomatis saat penurunan; menaikkan superuser tetap lewat
+        `manage.py createsuperuser` / shell, bukan lewat UI penurunan role)
+    """
+    group = assign_role(user, role_name, exclusive=exclusive)
+    want_staff = role_name == ROLE_ADMIN
+
+    update_fields = []
+    if user.is_staff != want_staff:
+        user.is_staff = want_staff
+        update_fields.append("is_staff")
+    if user.is_superuser and not want_staff:
+        user.is_superuser = False
+        update_fields.append("is_superuser")
+
+    if update_fields:
+        user.save(update_fields=update_fields)
+    return group
+
+
 def user_role_names(user):
     if not user or not user.is_authenticated:
         return set()
