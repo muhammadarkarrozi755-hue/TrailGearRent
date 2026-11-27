@@ -31,3 +31,6 @@ skills-lock.json
 .idea/
 Thumbs.db
 desktop.ini
+
+# docs/ — laporan, bukti & screenshot audit: LOKAL SAJA, jangan pernah push
+docs/
