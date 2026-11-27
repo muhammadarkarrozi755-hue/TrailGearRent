@@ -39,7 +39,7 @@ if not SECRET_KEY:
     )
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = env_bool("DJANGO_DEBUG", True)
+DEBUG = env_bool("DJANGO_DEBUG", False)  # default aman; dev set DJANGO_DEBUG=True
 
 ALLOWED_HOSTS = [
     h.strip()

@@ -97,7 +97,7 @@ class RegistrationTests(BaseAuthTest):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(User.objects.filter(username__iexact="budisan").count(), 1)
-        self.assertContains(response, "sudah digunakan")
+        self.assertContains(response, "Data registrasi tidak dapat digunakan")
 
     def test_duplicate_username_case_insensitive(self):
         self.make_user(username="BudiSan", email="lain@example.com")
@@ -112,7 +112,7 @@ class RegistrationTests(BaseAuthTest):
         response = self.client.post(reverse("accounts:register"), self.register_payload())
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "sudah terdaftar")
+        self.assertContains(response, "Data registrasi tidak dapat digunakan")
         self.assertEqual(User.objects.count(), 1)
 
     def test_invalid_email_rejected(self):
@@ -897,7 +897,7 @@ class AccountLockoutTests(BaseAuthTest):
         self.lock_now()
         response = self.attempt(GOOD_PASSWORD)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Akun sementara tidak dapat digunakan")
+        self.assertContains(response, "Username/email atau password tidak valid.")
         self.assertFalse(response.wsgi_request.user.is_authenticated)
         # sesi tidak dibuat
         self.assertNotIn("_auth_user_id", self.client.session)
@@ -910,7 +910,7 @@ class AccountLockoutTests(BaseAuthTest):
 
         response = self.attempt("Salah#Banget1")
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Akun sementara tidak dapat digunakan")
+        self.assertContains(response, "Username/email atau password tidak valid.")
 
         self.user.refresh_from_db()
         self.assertEqual(self.user.locked_until, locked_before)
@@ -967,7 +967,7 @@ class AccountLockoutTests(BaseAuthTest):
         pesan = re.search(r'id="authMsg"[^>]*>([^<]*)<', html).group(1).strip()
 
         self.assertEqual(
-            pesan, "Akun sementara tidak dapat digunakan. Silakan coba lagi nanti."
+            pesan, "Username/email atau password tidak valid."
         )
         # Pesan tidak memuat angka (counter/timestamp) maupun istilah internal.
         self.assertFalse(any(ch.isdigit() for ch in pesan))
@@ -1154,7 +1154,7 @@ class PasswordExpiryTests(BaseAuthTest):
         )
         response = self.login()
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Akun sementara tidak dapat digunakan")
+        self.assertContains(response, "Username/email atau password tidak valid.")
 
     def test_expired_user_can_still_logout(self):
         self.set_age(31)
@@ -1456,6 +1456,9 @@ class UserAccessReviewTests(TestCase):
         assign_role(self.overprivileged, ROLE_CUSTOMER)
 
     def test_admin_security_renders_uar_and_detects_excess_privilege(self):
+        from django.core.cache import cache
+
+        cache.clear()  # invalidasi cache UAR (TTL 300s) agar data segar
         self.client.force_login(self.admin)
         response = self.client.get(reverse("accounts:admin_security"))
         self.assertEqual(response.status_code, 200)

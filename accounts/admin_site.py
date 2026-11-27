@@ -48,9 +48,9 @@ from django.shortcuts import render
 from django.utils.translation import gettext_lazy as _
 
 from .models import SecurityEvent
-from .ratelimit import client_ip, login_bump, login_blocked, login_reset
+from .ratelimit import client_ip, identity_hash, login_bump, login_blocked, login_reset
 from .security import log_event
-from .views import LOCKED_LOGIN_ERROR, RATE_LIMIT_LOGIN_ERROR
+from .views import GENERIC_LOGIN_ERROR, RATE_LIMIT_LOGIN_ERROR
 
 LOCKOUT_THRESHOLD_NOTE = (
     f"threshold={{threshold}} durasi={{duration}}menit"
@@ -68,7 +68,7 @@ class TrailGearAuthenticationForm(AdminAuthenticationForm):
 
     def confirm_login_allowed(self, user):
         if user.is_locked:
-            raise ValidationError(LOCKED_LOGIN_ERROR, code="locked")
+            raise ValidationError(GENERIC_LOGIN_ERROR, code="locked")
         super().confirm_login_allowed(user)
 
 
@@ -110,7 +110,7 @@ class TrailGearAdminSite(admin.AdminSite):
                         user=known,
                         description="Akun terkunci sementara; login /admin/login/ ditolak.",
                     )
-                    return self._login_error(request, LOCKED_LOGIN_ERROR, status=200)
+                    return self._login_error(request, GENERIC_LOGIN_ERROR, status=200)
 
         response = super().login(request, extra_context)
 
@@ -206,7 +206,7 @@ class TrailGearAdminSite(admin.AdminSite):
             SecurityEvent.LOGIN_FAILED,
             SecurityEvent.STATUS_FAILURE,
             user=None,
-            description=f"identifier={identifier[:64]!r} jalur=/admin/login/",
+            description=f"identifier_hash={identity_hash(identifier)} jalur=/admin/login/",
         )
 
 

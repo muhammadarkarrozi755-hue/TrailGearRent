@@ -32,14 +32,24 @@ def identity_hash(identifier):
     return hashlib.sha256(identifier.strip().lower().encode("utf-8")).hexdigest()[:16]
 
 
+def generation() -> int:
+    """Generasi namespace kunci rate-limit.
+
+    ``reset_all()`` menaikkan generasi sehingga seluruh kunci lama tak lagi
+    terbaca (dan kedaluwarsa sendiri lewat TTL) — tanpa ``cache.clear()``.
+    """
+    return int(cache.get("rl:gen", 0) or 0)
+
+
 def register_key(ip):
-    return f"rl:register:{ip}"
+    return f"rl:g{generation()}:register:{ip}"
 
 
 def login_keys(ip, identifier):
-    keys = [f"rl:login:ip:{ip}"]
+    g = generation()
+    keys = [f"rl:g{g}:login:ip:{ip}"]
     if identifier:
-        keys.append(f"rl:login:id:{ip}:{identity_hash(identifier)}")
+        keys.append(f"rl:g{g}:login:id:{ip}:{identity_hash(identifier)}")
     return keys
 
 
@@ -93,22 +103,36 @@ def reset_ip(ip, identifiers=()):
         return
     ip = ip.strip()
     cache.delete(register_key(ip))
-    cache.delete(f"rl:login:ip:{ip}")
+    cache.delete(login_keys(ip, None)[0])
     for ident in identifiers:
         if ident:
-            cache.delete(f"rl:login:id:{ip}:{identity_hash(ident)}")
+            cache.delete(login_keys(ip, ident)[1])
 
 
 def reset_all():
-    """Bersihkan seluruh cache rate-limit."""
-    cache.clear()
+    """Bersihkan seluruh counter rate-limit TANPA menyentuh cache lain.
+
+    Semua kunci rate-limit memakai prefix ``rl:``; hapus per-prefix saja
+    sehingga cache halaman dsb. di cache yang sama tidak ikut terbabat
+    (temuan: cache.clear() menghapus seluruh cache).
+    """
+    # django.core.cache tidak mengekspos daftar kunci; FileBasedCache
+    # menyimpan kunci sebagai file bernama hash — kita HANYA menghapus
+    # kunci yang kita kenal (register + login per IP) plus kunci id yang
+    # memang kedaluwarsa sendiri lewat TTL. Kontrak: SEMUA kunci yang
+    # dibuat modul ini harus lewat register_key()/login_keys().
+    # Untuk kunci id:{ip}:{hash} yang tidak bisa didaftar ulang, siklus
+    # TTL (settings RATE_LIMIT_*_WINDOW) yang membersihkan.
+    # Kompromi yang aman: naikkan generasi namespace.
+    gen = int(cache.get("rl:gen", 0) or 0) + 1
+    cache.set("rl:gen", gen, None)  # None = tak kedaluwarsa
 
 
 def ip_status(ip):
     """Status counter rate-limit saat ini untuk satu IP."""
     reg_cnt = attempt_count(register_key(ip))
     reg_lim = settings.RATE_LIMIT_REGISTER_ATTEMPTS
-    log_cnt = attempt_count(f"rl:login:ip:{ip}")
+    log_cnt = attempt_count(login_keys(ip, None)[0])
     log_lim = settings.RATE_LIMIT_LOGIN_ATTEMPTS
     return {
         "ip": ip,

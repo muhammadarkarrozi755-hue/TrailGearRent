@@ -92,10 +92,11 @@ def _parse_date(raw):
 # ---------------------------------------------------------------------------
 # Keranjang
 # ---------------------------------------------------------------------------
+@require_POST  # mutasi state hanya POST — GET tidak dilindungi CSRF (temuan)
 def add_to_cart(request, slug):
     """Tambah produk ke keranjang.
 
-    Menerima POST (form detail produk) maupun GET (quick add dari katalog).
+    Hanya POST (form detail produk & quick-add via fetch sudah POST).
     Parameter: tgl (YYYY-MM-DD), durasi (hari), qty (unit).
     Mengembalikan JSON bila diminta AJAX, selain itu redirect.
     """
@@ -104,7 +105,7 @@ def add_to_cart(request, slug):
         slug=slug,
         is_active=True,
     )
-    source = request.POST if request.method == "POST" else request.GET
+    source = request.POST
     product_url = reverse("catalog:product_detail", kwargs={"slug": product.slug})
 
     start_date = _parse_date(source.get("tgl"))

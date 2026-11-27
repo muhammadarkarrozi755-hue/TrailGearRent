@@ -34,7 +34,6 @@ from .security import log_event
 User = get_user_model()
 
 GENERIC_LOGIN_ERROR = "Username/email atau password tidak valid."
-LOCKED_LOGIN_ERROR = "Akun sementara tidak dapat digunakan. Silakan coba lagi nanti."
 RATE_LIMIT_LOGIN_ERROR = (
     "Terlalu banyak percobaan login. Silakan coba lagi dalam beberapa menit."
 )
@@ -192,7 +191,7 @@ def login_view(request):
                 user=known,
                 description="Akun terkunci sementara; login ditolak.",
             )
-            error = LOCKED_LOGIN_ERROR
+            error = GENERIC_LOGIN_ERROR  # diseragamkan anti-enumeration (temuan)
             return render(
                 request,
                 "accounts/login.html",
@@ -256,7 +255,7 @@ def login_view(request):
             SecurityEvent.LOGIN_FAILED,
             SecurityEvent.STATUS_FAILURE,
             user=None,
-            description=f"identifier={identifier[:64]!r}",
+            description=f"identifier_hash={ratelimit.identity_hash(identifier)}",
         )
         error = GENERIC_LOGIN_ERROR
 
@@ -306,6 +305,24 @@ def _csv_safe(value) -> str:
     if text and text[0] in ("=", "+", "-", "@", "\t"):
         return "'" + text
     return text
+
+
+def _terminate_other_sessions(user, keep_key=None):
+    """Hapus seluruh sesi aktif milik `user` selain `keep_key`.
+
+    Dipanggil setelah ganti/reset password agar sesi yang dicuri
+    ikut mati (temuan: ganti password tidak mematikan sesi lain).
+    """
+    from django.contrib.sessions.models import Session
+    from django.utils import timezone
+
+    for session in Session.objects.filter(expire_date__gte=timezone.now()):
+        try:
+            data = session.get_decoded()
+        except Exception:
+            continue  # sesi rusak — biarkan kedaluwarsa sendiri
+        if data.get("_auth_user_id") == str(user.pk) and session.session_key != keep_key:
+            session.delete()
 
 
 def _safe_redirect_target(request, default_route: str):
@@ -633,6 +650,7 @@ def admin_user_manage(request, user_id):
                             "locked_until",
                         ]
                     )
+                    _terminate_other_sessions(target)  # semua sesi target mati
                     log_event(
                         request,
                         SecurityEvent.PASSWORD_CHANGED,
@@ -735,7 +753,7 @@ def admin_user_toggle(request, user_id):
             request,
             f"Akun {target.username} {'diaktifkan' if target.is_active else 'dinonaktifkan'}.",
         )
-    return redirect(_safe_redirect_target(request, "accounts:admin_users"))
+    return redirect(_safe_redirect_target(request, "accounts:admin_users"))  # validated next (anti open-redirect)
 
 
 @role_required(ROLE_ADMIN)
@@ -1206,6 +1224,27 @@ def admin_payments(request):
     )
 
 
+# Allowlist parameter SHOW (temuan UAR): input literal saja — tolak segala
+# sesuatu yang tidak dikenal SEBELUM masuk f-string -> execute() (anti-SQLi).
+_SHOW_PARAM_ALLOWLIST = frozenset(
+    {
+        "log_statement",
+        "log_connections",
+        "log_disconnections",
+        "logging_collector",
+        "log_duration",
+        "log_min_duration_statement",
+    }
+)
+
+
+def _validated_show_param(param):
+    """Kembalikan `param` bila aman untuk `SHOW {param}`, selain itu ValueError."""
+    if param not in _SHOW_PARAM_ALLOWLIST:
+        raise ValueError(f"SHOW param tidak diizinkan: {param!r}")
+    return param
+
+
 def _build_user_access_review():
     """Susun data User Access Review (UAR) untuk akun aplikasi & role DBMS."""
     from django.db import connection
@@ -1313,7 +1352,7 @@ def _build_user_access_review():
                 "log_disconnections",
                 "logging_collector",
             ):
-                cur.execute(f"SHOW {param}")
+                cur.execute(f"SHOW {_validated_show_param(param)}")
                 row = cur.fetchone()
                 db_audit_config[param] = row[0] if row else "—"
     except Exception:
@@ -1388,7 +1427,16 @@ def admin_security(request):
 
     paginator = Paginator(events, 25)
     page_obj = paginator.get_page(request.GET.get("page"))
-    uar_app_rows, uar_db_rows, db_audit_config = _build_user_access_review()
+    # Cache UAR 5 menit — hindari iterasi seluruh User + raw SQL pg_roles/SHOW
+    # diulang setiap klik halaman paginator (temuan).
+    from django.core.cache import cache as _page_cache
+
+    uar_cached = None if settings.DEBUG else _page_cache.get("uar:review")
+    if uar_cached is None:
+        uar_cached = _build_user_access_review()
+        if not settings.DEBUG:
+            _page_cache.set("uar:review", uar_cached, 300)  # hanya produksi (DEBUG=False)
+    uar_app_rows, uar_db_rows, db_audit_config = uar_cached
 
     # Kumpulkan daftar IP dari event terbaru + IP lokal untuk memantau status rate-limit
     recent_ips = list(
@@ -1493,10 +1541,9 @@ def admin_reset_ratelimit(request):
         except ValueError:
             messages.error(request, "Format alamat IP tidak valid.")
             return redirect("accounts:admin_security")
-        identifiers = list(User.objects.values_list("username", flat=True)) + list(
-            User.objects.values_list("email", flat=True)
-        )
-        ratelimit.reset_ip(clean_ip, identifiers)
+        # Tanpa memuat seluruh tabel user: key per-identifier kedaluwarsa
+        # sendiri via TTL; cukup hapus dua key IP (temuan self-DoS admin).
+        ratelimit.reset_ip(clean_ip)
         log_event(
             request,
             SecurityEvent.ADMIN_SECURITY_OVERRIDE,
@@ -1850,6 +1897,8 @@ def password_change(request):
             request.user.save(update_fields=["password", "password_changed_at"])
             # Session saat ini tetap login setelah password berubah.
             update_session_auth_hash(request, request.user)
+            # Sesi lain milik user ikut dihapus (anti session-fixation).
+            _terminate_other_sessions(request.user, keep_key=request.session.session_key)
             log_event(
                 request,
                 SecurityEvent.PASSWORD_CHANGED,
@@ -1888,6 +1937,7 @@ def settings_view(request):
                 request.user.save(update_fields=["password", "password_changed_at"])
                 # Sesi saat ini tetap login setelah password diganti.
                 update_session_auth_hash(request, request.user)
+                _terminate_other_sessions(request.user, keep_key=request.session.session_key)
                 log_event(
                     request,
                     SecurityEvent.PASSWORD_CHANGED,

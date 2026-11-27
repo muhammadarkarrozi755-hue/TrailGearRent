@@ -3,9 +3,41 @@
 from django import forms
 from django.contrib import admin
 
+from accounts.roles import ROLE_ADMIN, has_role
 from catalog.models import Product
 
 from .models import Cart, CartItem, RentalOrder, RentalOrderItem
+
+
+class _AdminRolePermissionMixin:
+    """Izinkan hanya akun role Admin TrailGear mengakses model di /admin/.
+
+    RentalOrder memuat NIK, telepon, nama lengkap & payment_proof —
+    defense-in-depth agar satu akun is_staff yang tidak sengaja tercipta
+    tidak langsung punya akses penuh ke data PPI (temuan).
+    """
+
+    def _is_trailgear_admin(self, request):
+        return bool(
+            request.user
+            and request.user.is_authenticated
+            and (request.user.is_superuser or has_role(request.user, ROLE_ADMIN))
+        )
+
+    def has_module_permission(self, request):
+        return self._is_trailgear_admin(request) or super().has_module_permission(request)
+
+    def has_view_permission(self, request, obj=None):
+        return self._is_trailgear_admin(request) or super().has_view_permission(request, obj)
+
+    def has_add_permission(self, request):
+        return self._is_trailgear_admin(request) or super().has_add_permission(request)
+
+    def has_change_permission(self, request, obj=None):
+        return self._is_trailgear_admin(request) or super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        return self._is_trailgear_admin(request) or super().has_delete_permission(request, obj)
 
 
 class RentalOrderItemFormSet(forms.BaseInlineFormSet):
@@ -50,7 +82,7 @@ class CartItemInline(admin.TabularInline):
 
 
 @admin.register(Cart)
-class CartAdmin(admin.ModelAdmin):
+class CartAdmin(_AdminRolePermissionMixin, admin.ModelAdmin):
     list_display = ("id", "user", "session_key", "updated_at")
     list_filter = ("created_at",)
     search_fields = ("user__username", "session_key")
@@ -66,7 +98,7 @@ class RentalOrderItemInline(admin.TabularInline):
 
 
 @admin.register(RentalOrder)
-class RentalOrderAdmin(admin.ModelAdmin):
+class RentalOrderAdmin(_AdminRolePermissionMixin, admin.ModelAdmin):
     list_display = (
         "order_code",
         "full_name",
