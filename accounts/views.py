@@ -686,6 +686,14 @@ def admin_user_manage(request, user_id):
                 # sudah diturunkan ke Customer tetap masuk /admin/ (temuan C3).
                 # set_role menegakkan kedua invarian sekaligus.
                 set_role(user_obj, new_role, exclusive=True)
+                # Perubahan role / penonaktifan harus langsung memutus sesi
+                # aktif. is_active hanya dicek saat authenticate(), sedangkan
+                # role dibaca ulang per request — tetapi sesi lama pada
+                # perangkat yang sudah tidak tepercaya tidak boleh tetap hidup
+                # setelah admin mencabut haknya (kecuali sesi admin sendiri).
+                revoked = (old_role != new_role) or (old_active and not want_active)
+                if revoked and user_obj.pk != request.user.pk:
+                    _terminate_other_sessions(user_obj)
                 log_event(
                     request,
                     SecurityEvent.ADMIN_USER_UPDATED,
@@ -739,6 +747,11 @@ def admin_user_toggle(request, user_id):
     else:
         target.is_active = not target.is_active
         target.save(update_fields=["is_active"])
+        # Sesi yang sudah login tidak otomatis mati saat akun dinonaktifkan:
+        # is_active hanya diperiksa saat authenticate(). Tanpa langkah ini,
+        # sesi yang sudah ada tetap bisa dipakai sampai kedaluwarsa.
+        if not target.is_active:
+            _terminate_other_sessions(target)
         log_event(
             request,
             SecurityEvent.ADMIN_USER_UPDATED,

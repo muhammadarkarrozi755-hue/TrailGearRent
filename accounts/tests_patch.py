@@ -29,7 +29,7 @@ from django.urls import reverse
 from catalog.models import Category, Product
 
 from .models import SecurityEvent
-from .roles import ROLE_ADMIN, ROLE_CUSTOMER, assign_role
+from .roles import ROLE_ADMIN, ROLE_CASHIER, ROLE_CUSTOMER, assign_role
 
 User = get_user_model()
 
@@ -682,3 +682,393 @@ class P12ShowParamAllowlistTests(PatchVerificationBase):
         self.assertIsInstance(app_rows, list)
         self.assertIsInstance(db_rows, list)
         self.assertIsInstance(audit_cfg, dict)
+
+# ---------------------------------------------------------------- P13
+class P13PiiAuditOnDetailTests(PatchVerificationBase):
+    """Akses NIK/telepon UTUH lewat halaman detail & pemeriksaan pengembalian
+    harus tercatat sebagai PII_REVEALED (sebelumnya hanya staff_order_lookup)."""
+
+    def setUp(self):
+        super().setUp()
+        from catalog.models import Category, Product
+        from rentals import services
+        from rentals.models import Cart, RentalOrder
+
+        self.category = Category.objects.create(
+            name="Tenda", slug="tenda-p13", order=1, is_active=True
+        )
+        self.product = Product.objects.create(
+            category=self.category,
+            name="Tenda P13",
+            slug="tenda-p13",
+            price_per_day=25000,
+            total_stock=5,
+            available_stock=5,
+            is_active=True,
+        )
+        self.customer = self.make_user(username="penyewa", email="penyewa@example.com")
+        assign_role(self.customer, ROLE_CUSTOMER)
+        self.cashier = self.make_user(username="kasir", email="kasir@example.com")
+        assign_role(self.cashier, ROLE_CASHIER)
+
+        cart, _ = Cart.objects.get_or_create(user=self.customer)
+        services.add_item_to_cart(
+            cart,
+            self.product,
+            start_date=TOMORROW,
+            duration_days=2,
+            quantity=1,
+        )
+        self.order = services.create_order_from_cart(
+            cart,
+            self.customer,
+            {
+                "full_name": "Budi Santoso",
+                "phone_number": "081234567890",
+                "id_card_number": "3301234567890001",
+                "id_card_type": RentalOrder.IdCardType.KTP,
+                "pickup_plan_date": TOMORROW,
+                "return_plan_date": TOMORROW + timedelta(days=3),
+                "notes": "",
+            },
+        )
+
+    def test_staff_viewing_order_detail_logs_pii_revealed(self):
+        self.client.force_login(self.cashier)
+        response = self.client.get(
+            reverse("rentals:order_detail", args=[self.order.order_code])
+        )
+        self.assertEqual(response.status_code, 200)
+        event = SecurityEvent.objects.filter(
+            event_type=SecurityEvent.PII_REVEALED, user=self.cashier
+        ).first()
+        self.assertIsNotNone(event, "akses NIK lewat order_detail harus tercatat")
+        self.assertIn("jalur=order_detail", event.description)
+        # NIK & telepon WAJIB termasking di log
+        self.assertNotIn("3301234567890001", event.description)
+        self.assertNotIn("081234567890", event.description)
+        self.assertIn("3301", event.description)
+
+    def test_owner_viewing_own_order_does_not_log_pii(self):
+        self.client.force_login(self.customer)
+        self.client.get(reverse("rentals:order_detail", args=[self.order.order_code]))
+        self.assertFalse(
+            SecurityEvent.objects.filter(
+                event_type=SecurityEvent.PII_REVEALED, user=self.customer
+            ).exists(),
+            "pemilik pesanan melihat NIK-nya sendiri bukan pengungkapan PII",
+        )
+
+    def test_return_inspection_logs_pii_revealed(self):
+        from rentals import services
+
+        services.set_order_status(self.order, "DIKONFIRMASI", actor=self.cashier)
+        services.set_order_status(self.order, "DIAMBIL", actor=self.cashier)
+
+        self.client.force_login(self.cashier)
+        response = self.client.get(
+            reverse("rentals:return_inspection", args=[self.order.order_code])
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                event_type=SecurityEvent.PII_REVEALED,
+                user=self.cashier,
+                description__contains="jalur=return_inspection",
+            ).exists(),
+            "halaman pemeriksaan pengembalian juga menampilkan NIK utuh",
+        )
+
+
+# ---------------------------------------------------------------- P14
+class P14SessionRevokedOnPrivilegeChangeTests(PatchVerificationBase):
+    """Mencabut hak user harus ikut mematikan sesi aktifnya."""
+
+    def _active_session_count(self, user, keep=None):
+        from django.contrib.sessions.models import Session
+
+        keys = []
+        for session in Session.objects.all():
+            data = session.get_decoded()
+            if data.get("_auth_user_id") == str(user.pk) and session.session_key != keep:
+                keys.append(session.session_key)
+        return keys
+
+    def test_deactivate_kills_live_session(self):
+        admin = self.make_user(username="adm", email="adm@example.com", is_staff=True)
+        assign_role(admin, ROLE_ADMIN)
+        victim = self.make_user(username="korban", email="korban@example.com")
+        assign_role(victim, ROLE_CUSTOMER)
+
+        victim_client = Client()
+        self.assertTrue(victim_client.login(username="korban", password=GOOD_PASSWORD))
+        self.assertEqual(
+            victim_client.get(reverse("accounts:dashboard")).status_code, 200
+        )
+
+        self.client.force_login(admin)
+        self.client.post(reverse("accounts:admin_user_toggle", args=[victim.pk]))
+
+        victim.refresh_from_db()
+        self.assertFalse(victim.is_active)
+        self.assertEqual(
+            self._active_session_count(victim), [],
+            "sesi user yang dinonaktifkan harus dihapus dari tabel Session",
+        )
+        self.assertEqual(
+            victim_client.get(reverse("accounts:dashboard")).status_code, 302
+        )
+
+    def test_role_downgrade_kills_live_session(self):
+        admin = self.make_user(username="adm2", email="adm2@example.com", is_staff=True)
+        assign_role(admin, ROLE_ADMIN)
+        staff = self.make_user(username="staf", email="staf@example.com")
+        assign_role(staff, ROLE_CASHIER)
+
+        staff_client = Client()
+        self.assertTrue(staff_client.login(username="staf", password=GOOD_PASSWORD))
+        self.assertEqual(
+            staff_client.get(reverse("accounts:cashier_dashboard")).status_code, 200
+        )
+
+        self.client.force_login(admin)
+        self.client.post(
+            reverse("accounts:admin_user_manage", args=[staff.pk]),
+            {
+                "action": "profile_role",
+                "username": "staf",
+                "email": "staf@example.com",
+                "first_name": "",
+                "last_name": "",
+                "phone_number": "",
+                "address": "",
+                "role": ROLE_CUSTOMER,
+                "is_active": "1",
+            },
+        )
+        self.assertEqual(
+            self._active_session_count(staff), [],
+            "penurunan role harus memutus sesi lama",
+        )
+
+
+# ---------------------------------------------------------------- P15
+class P15SecurityHeadersTests(PatchVerificationBase):
+    """Header keamanan baru: CSP Report-Only + Permissions-Policy."""
+
+    def test_csp_report_only_header_present(self):
+        response = self.client.get(reverse("accounts:login"))
+        header = response.get("Content-Security-Policy-Report-Only", "")
+        self.assertTrue(header, "CSP Report-Only harus terkirim")
+        self.assertIn("default-src 'self'", header)
+        self.assertIn("object-src 'none'", header)
+        self.assertIn("frame-ancestors 'none'", header)
+        # 'unsafe-eval' tidak boleh diizinkan
+        self.assertNotIn("unsafe-eval", header)
+
+    def test_permissions_policy_header_present(self):
+        response = self.client.get(reverse("accounts:login"))
+        header = response.get("Permissions-Policy", "")
+        self.assertTrue(header, "Permissions-Policy harus terkirim")
+        self.assertIn("camera=()", header)
+        self.assertIn("geolocation=()", header)
+
+    def test_product_media_keeps_its_own_strict_csp(self):
+        """CSP global tidak boleh menimpa CSP ketat milik respons gambar."""
+        from pathlib import Path
+
+        from django.conf import settings as dj_settings
+
+        target = Path(dj_settings.MEDIA_ROOT) / "products" / ("a" * 32 + ".jpg")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 32)
+        try:
+            response = self.client.get(
+                reverse("catalog:product_media", args=[target.name])
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(
+                response["Content-Security-Policy"],
+                "default-src 'none'; style-src 'unsafe-inline'",
+            )
+        finally:
+            target.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- P16
+class P16ProxySslHeaderTests(PatchVerificationBase):
+    """SECURE_PROXY_SSL_HEADER hanya aktif bila DJANGO_BEHIND_PROXY=True."""
+
+    def test_proxy_header_absent_by_default(self):
+        from django.conf import settings as dj_settings
+
+        self.assertFalse(
+            hasattr(dj_settings, "SECURE_PROXY_SSL_HEADER")
+            and dj_settings.SECURE_PROXY_SSL_HEADER,
+            "tanpa opt-in, klien tidak boleh bisa memaksa skema HTTPS",
+        )
+
+
+# ---------------------------------------------------------------- P17
+class P17PaymentProofReuseTests(PatchVerificationBase):
+    """Bukti transfer yang sama tidak boleh dipakai untuk dua pesanan."""
+
+    def setUp(self):
+        super().setUp()
+        import shutil
+        import tempfile
+
+        from django.test import override_settings
+
+        self._media = tempfile.mkdtemp()
+        self._override = override_settings(MEDIA_ROOT=self._media)
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+        self.addCleanup(shutil.rmtree, self._media, True)
+
+        from catalog.models import Category, Product
+        from rentals import services
+        from rentals.models import Cart, RentalOrder
+
+        cat = Category.objects.create(
+            name="Tenda", slug="tenda-p17", order=1, is_active=True
+        )
+        self.product = Product.objects.create(
+            category=cat,
+            name="Tenda P17",
+            slug="tenda-p17",
+            price_per_day=20000,
+            total_stock=10,
+            available_stock=10,
+            is_active=True,
+        )
+        self.customer = self.make_user(username="p17", email="p17@example.com")
+        assign_role(self.customer, ROLE_CUSTOMER)
+
+        self.orders = []
+        for _ in range(2):
+            cart, _ = Cart.objects.get_or_create(user=self.customer)
+            cart.items.all().delete()
+            services.add_item_to_cart(
+                cart, self.product, start_date=TOMORROW, duration_days=1, quantity=1
+            )
+            self.orders.append(
+                services.create_order_from_cart(
+                    cart,
+                    self.customer,
+                    {
+                        "full_name": "Budi",
+                        "phone_number": "081234567890",
+                        "id_card_number": "3301234567890001",
+                        "id_card_type": RentalOrder.IdCardType.KTP,
+                        "pickup_plan_date": TOMORROW,
+                        "return_plan_date": TOMORROW + timedelta(days=2),
+                        "notes": "",
+                    },
+                )
+            )
+
+    @staticmethod
+    def _proof(payload=b"\xff\xd8\xff\xe0tenda"):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        return SimpleUploadedFile(
+            "struk.jpg", payload, content_type="image/jpeg"
+        )
+
+    def test_same_proof_rejected_on_second_order(self):
+        from django.urls import reverse as rev
+
+        self.client.force_login(self.customer)
+        first = self.client.post(
+            rev("rentals:upload_payment_proof", args=[self.orders[0].order_code]),
+            {"payment_method": "TRANSFER_BCA", "payment_proof": self._proof()},
+        )
+        self.assertEqual(first.status_code, 302)
+        self.orders[0].refresh_from_db()
+        self.assertTrue(self.orders[0].payment_proof_sha256)
+
+        second = self.client.post(
+            rev("rentals:upload_payment_proof", args=[self.orders[1].order_code]),
+            {"payment_method": "TRANSFER_BCA", "payment_proof": self._proof()},
+        )
+        self.assertEqual(second.status_code, 400, "unggah ulang struk sama harus ditolak")
+        self.orders[1].refresh_from_db()
+        self.assertFalse(self.orders[1].payment_proof)
+
+    def test_different_proof_accepted(self):
+        from django.urls import reverse as rev
+
+        self.client.force_login(self.customer)
+        self.client.post(
+            rev("rentals:upload_payment_proof", args=[self.orders[0].order_code]),
+            {"payment_method": "TRANSFER_BCA", "payment_proof": self._proof(b"\xff\xd8\xff\xe0aaa")},
+        )
+        second = self.client.post(
+            rev("rentals:upload_payment_proof", args=[self.orders[1].order_code]),
+            {"payment_method": "TRANSFER_BCA", "payment_proof": self._proof(b"\xff\xd8\xff\xe0bbb")},
+        )
+        self.assertEqual(second.status_code, 302)
+        self.orders[1].refresh_from_db()
+        self.assertTrue(self.orders[1].payment_proof)
+
+
+# ---------------------------------------------------------------- P18
+class P18RateLimitAtomicityTests(PatchVerificationBase):
+    """bump() harus atomik: N panggilan paralel = N kenaikan, tidak kurang."""
+
+    def test_concurrent_bumps_do_not_lose_updates(self):
+        import threading
+
+        from accounts import ratelimit
+
+        key = "rl:test:concurrent"
+        cache.delete(key)
+        threads = []
+        errors = []
+
+        def worker():
+            try:
+                for _ in range(20):
+                    ratelimit.bump(key, 60)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        for _ in range(8):
+            thread = threading.Thread(target=worker)
+            threads.append(thread)
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            ratelimit.attempt_count(key),
+            8 * 20,
+            "file lock harus mencegah lost update pada counter rate limit",
+        )
+
+    def test_bump_still_works_sequentially(self):
+        from accounts import ratelimit
+
+        key = "rl:test:sequential"
+        cache.delete(key)
+        self.assertEqual(ratelimit.bump(key, 60), 1)
+        self.assertEqual(ratelimit.bump(key, 60), 2)
+        self.assertEqual(ratelimit.bump(key, 60), 3)
+
+
+# ---------------------------------------------------------------- P19
+class P19DatabaseTlsTests(PatchVerificationBase):
+    """Koneksi aplikasi ke PostgreSQL wajib memakai TLS."""
+
+    def test_sslmode_require_configured(self):
+        from django.conf import settings as dj_settings
+
+        options = dj_settings.DATABASES["default"]["OPTIONS"]
+        self.assertIn("sslmode", options)
+        self.assertIn(
+            options["sslmode"],
+            {"require", "verify-ca", "verify-full"},
+            "sslmode minimal 'require' agar kredensial DB tidak lewat plaintext",
+        )

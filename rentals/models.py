@@ -266,6 +266,16 @@ class RentalOrder(models.Model):
         blank=True,
         verbose_name="Waktu Unggah Bukti",
     )
+    # SHA-256 isi berkas bukti. Dipakai untuk menolak unggah ulang struk yang
+    # sama pada pesanan berbeda (satu bukti transfer tidak boleh dipakai dua
+    # kali). Indeks dipasang agar pemeriksaan duplikat tetap murah.
+    payment_proof_sha256 = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        db_index=True,
+        verbose_name="SHA-256 Bukti Pembayaran",
+    )
 
     # ---- Hasil pemeriksaan pengembalian --------------------------------
     actual_return_date = models.DateField(

@@ -12,9 +12,14 @@ melewati restart `runserver`.
 """
 
 import hashlib
+import os
+import time
 
 from django.conf import settings
 from django.core.cache import cache
+from django.core.files import locks
+
+LOCK_DIR = settings.BASE_DIR / ".cache" / "ratelimit-locks"
 
 
 def client_ip(request):
@@ -61,16 +66,62 @@ def is_blocked(key, limit):
     return attempt_count(key) >= limit
 
 
+class _KeyLock:
+    """Mutex per-kunci berbasis file lock (stdlib fcntl/msvcrt).
+
+    ``cache.incr()`` pada backend file/database bukan operasi atomik sejati
+    (get lalu set), sehingga dua request paralel bisa saling menimpa dan
+    hitungan jadi lebih rendah dari seharusnya — artinya rate limit bisa
+    dilewati dengan request bersamaan. File lock menutup celah itu tanpa
+    layanan eksternal.
+    """
+
+    def __init__(self, key, timeout=5.0):
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+        self.path = os.path.join(LOCK_DIR, f"{digest}.lock")
+        self.timeout = timeout
+        self.fh = None
+
+    def __enter__(self):
+        LOCK_DIR.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + self.timeout
+        self.fh = open(self.path, "a+b")
+        while True:
+            try:
+                locks.lock(self.fh, locks.LOCK_EX | locks.LOCK_NB)
+                return self
+            except (BlockingIOError, OSError):
+                if time.monotonic() >= deadline:
+                    # Habis waktu tunggu: lanjut tanpa lock (fail-open) supaya
+                    # pemakaian login tidak pernah macet gara-gara rate limit.
+                    return self
+                time.sleep(0.01)
+
+    def __exit__(self, *exc):
+        if self.fh is not None:
+            try:
+                locks.unlock(self.fh)
+            except Exception:  # pragma: no cover
+                pass
+            try:
+                self.fh.close()
+            except Exception:  # pragma: no cover
+                pass
+            self.fh = None
+        return False
+
+
 def bump(key, window):
-    """Naikkan counter. Kembalikan nilai setelah dinaikkan."""
-    if cache.add(key, 1, window):
-        return 1
-    try:
-        return cache.incr(key)
-    except ValueError:
-        # Key hilang di antara get dan incr.
-        cache.set(key, 1, window)
-        return 1
+    """Naikkan counter. Kembalikan nilai setelah dinaikkan (atomik per kunci)."""
+    with _KeyLock(key):
+        if cache.add(key, 1, window):
+            return 1
+        try:
+            return cache.incr(key)
+        except ValueError:
+            # Key hilang/kedaluwarsa di antara add dan incr.
+            cache.set(key, 1, window)
+            return 1
 
 
 def register_bump(ip):

@@ -34,3 +34,10 @@ desktop.ini
 
 # docs/ — laporan, bukti & screenshot audit: LOKAL SAJA, jangan pernah push
 docs/
+
+# Graphify knowledge graph output
+graphify-out/
+
+# Hermes agent scaffolding (lokal)
+.hermes/
+AGENTS.md

@@ -53,3 +53,22 @@ class PasswordExpiryMiddleware:
             return True
 
         return False
+
+
+class PermissionsPolicyMiddleware:
+    """Pasang header Permissions-Policy pada setiap respons.
+
+    Django 6.1 belum punya setting bawaan untuk header ini. Tidak menimpa
+    header yang sudah diset view (mis. respons berkas dengan kebijakan
+    sendiri), sama seperti perilaku CSP middleware Django.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+        self.policy = getattr(settings, "PERMISSIONS_POLICY", "")
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        if self.policy and "Permissions-Policy" not in response:
+            response["Permissions-Policy"] = self.policy
+        return response

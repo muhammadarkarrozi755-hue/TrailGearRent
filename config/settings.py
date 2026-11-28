@@ -67,6 +67,9 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    # CSP native Django 6.1 — menghasilkan header Content-Security-Policy
+    # (atau Report-Only selama rollout) untuk setiap respons HTML.
+    'django.middleware.csp.ContentSecurityPolicyMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -75,6 +78,7 @@ MIDDLEWARE = [
     # Password expired -> paksa ganti password (adaptasi MySQL PASSWORD EXPIRE)
     'accounts.middleware.PasswordExpiryMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'accounts.middleware.PermissionsPolicyMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -119,6 +123,12 @@ DATABASES = {
         "CONN_MAX_AGE": 60,
         "OPTIONS": {
             "connect_timeout": 10,
+            # Wajib TLS untuk koneksi aplikasi -> database. Tanpa ini kredensial
+            # tg_user dan seluruh data (NIK, bukti bayar) lewat plaintext;
+            # praktikum_modul7_ssl/03_capture_no_ssl.txt membuktikan trafiknya
+            # bisa ditangkap. Nilai bisa dilonggarkan lewat DB_SSLMODE bila
+            # memakai socket lokal (/var/run/postgresql) yang tidak butuh TLS.
+            "sslmode": os.environ.get("DB_SSLMODE", "require"),
         },
     }
 }
@@ -217,9 +227,50 @@ SECURE_HSTS_SECONDS = env_int("DJANGO_SECURE_HSTS_SECONDS", 0)
 SECURE_HSTS_INCLUDE_SUBDOMAINS = SECURE_HSTS_SECONDS > 0
 SECURE_HSTS_PRELOAD = False
 
+# Reverse proxy tepercaya (nginx/Caddy di depan app).
+# Tanpa ini request.is_secure() selalu False saat TLS diterminasi proxy,
+# sehingga SECURE_SSL_REDIRECT & cookie Secure tidak pernah aktif walau
+# variabel env sudah di-set. Header HANYA dibaca bila
+# DJANGO_BEHIND_PROXY=True, supaya klien yang mengirim X-Forwarded-Proto
+# sendiri (tanpa proxy) tidak bisa memaksa skema HTTPS palsu.
+if env_bool("DJANGO_BEHIND_PROXY", False):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# Content-Security-Policy (Django 6.1 native).
+# Report-Only dulu: melanggar tidak memblokir apa pun, hanya melapor ke
+# console browser. Setelah pelanggaran bersih di produksi, pindahkan nilai
+# ke SECURE_CSP dan kosongkan REPORT_ONLY.
+# 'unsafe-inline' dibutuhkan karena template memakai <script> inline;
+# 'unsafe-eval' sengaja TIDAK diizinkan.
+_CSP_DIRECTIVES = {
+    "default-src": ["'self'"],
+    "script-src": ["'self'", "'unsafe-inline'"],
+    "style-src": ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+    "font-src": ["'self'", "https://fonts.gstatic.com"],
+    "img-src": ["'self'", "data:", "blob:"],
+    "connect-src": ["'self'"],
+    "form-action": ["'self'"],
+    "frame-ancestors": ["'none'"],
+    "base-uri": ["'self'"],
+    "object-src": ["'none'"],
+}
+SECURE_CSP_REPORT_ONLY = _CSP_DIRECTIVES
+
+# Browser feature policy: tutup API yang tidak dipakai aplikasi.
+# Django belum punya setting bawaan untuk header ini, jadi dipasang lewat
+# accounts.middleware.PermissionsPolicyMiddleware.
+PERMISSIONS_POLICY = (
+    "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=()"
+)
+
 
 # Cache (dipakai rate limiting). Bukan LocMem supaya counter bertahan
 # melewati restart runserver.
+#
+# PERINGATAN PRODUKSI: FileBasedCache bersifat lokal-per-proses. Dengan N
+# worker gunicorn, tiap worker menghitung sendiri sehingga batas rate limit
+# efektif menjadi N x lipat. Untuk produksi set DJANGO_CACHE_URL=redis://...
+# (butuh paket "django-redis" atau "redis") agar counter dibagi lintas proses.
 
 CACHE_DIR = BASE_DIR / ".cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -334,10 +385,23 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 DATA_UPLOAD_MAX_MEMORY_SIZE = 6 * 1024 * 1024
 
 
-# Email (belum dipakai: registrasi tanpa verifikasi email)
+# Email.
+# Default: console backend (dev) — email dicetak ke stdout.
+# Produksi WAJIB set DJANGO_EMAIL_BACKEND=smtp + kredensial SMTP, kalau tidak
+# `manage.py check --deploy` gagal dengan mail.E001 dan email tidak terkirim.
+_EMAIL_BACKEND = os.environ.get("DJANGO_EMAIL_BACKEND", "").strip()
 
-MAILERS = {
-    'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
-    },
-}
+if _EMAIL_BACKEND.lower() == "smtp":
+    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+    EMAIL_HOST = os.environ.get("DJANGO_EMAIL_HOST", "")
+    EMAIL_PORT = env_int("DJANGO_EMAIL_PORT", 587)
+    EMAIL_HOST_USER = os.environ.get("DJANGO_EMAIL_HOST_USER", "")
+    EMAIL_HOST_PASSWORD = os.environ.get("DJANGO_EMAIL_HOST_PASSWORD", "")
+    EMAIL_USE_TLS = env_bool("DJANGO_EMAIL_USE_TLS", True)
+    EMAIL_USE_SSL = env_bool("DJANGO_EMAIL_USE_SSL", False)
+    DEFAULT_FROM_EMAIL = os.environ.get(
+        "DJANGO_DEFAULT_FROM_EMAIL", "TrailGear Rent <noreply@trailgear.local>"
+    )
+else:
+    EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+    DEFAULT_FROM_EMAIL = "noreply@trailgear.local"

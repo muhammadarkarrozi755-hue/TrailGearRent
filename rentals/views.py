@@ -366,6 +366,22 @@ def order_detail(request, order_code):
         )
         raise PermissionDenied("Anda tidak berhak melihat pesanan ini.")
 
+    # Audit akses PII: halaman ini menampilkan NIK & telepon UTUH.
+    # Sebelumnya hanya staff_order_lookup yang mencatat PII_REVEALED,
+    # sehingga staf bisa membuka NIK penuh lewat halaman detail tanpa jejak.
+    if is_staff_viewer and order.user_id != request.user.pk:
+        log_event(
+            request,
+            SecurityEvent.PII_REVEALED,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description=(
+                f"order={order.order_code} "
+                f"nik={_mask_id_number(order.id_card_number)} "
+                f"phone={_mask_phone(order.phone_number)} jalur=order_detail"
+            ),
+        )
+
     return render(
         request,
         "rentals/order_detail.html",
@@ -432,11 +448,13 @@ def upload_payment_proof(request, order_code):
 
     order = form.save(commit=False)
     order.payment_proof_uploaded_at = timezone.now()
+    order.payment_proof_sha256 = getattr(form, "_payment_proof_sha256", "") or order.payment_proof_sha256
     order.save(
         update_fields=[
             "payment_method",
             "payment_proof",
             "payment_proof_uploaded_at",
+            "payment_proof_sha256",
             "updated_at",
         ]
     )
@@ -654,8 +672,9 @@ def staff_order_lookup(request):
                 "ok": True,
                 "order_code": order.order_code,
                 "full_name": order.full_name,
-                # PII dimasking (temuan M7); nilai penuh tetap ada di halaman
-                # detail terotorisasi dan tercatat sebagai PII_REVEALED.
+                # PII dimasking (temuan M7). Nilai penuh hanya ada di halaman
+                # detail terotorisasi, dan sejak patch audit PII jalur
+                # order_detail / return_inspection juga mencatat PII_REVEALED.
                 "id_card_number": _mask_id_number(order.id_card_number),
                 "phone_number": _mask_phone(order.phone_number),
                 "status": order.status,
@@ -757,6 +776,22 @@ def return_inspection(request, order_code):
             "Berjalan (Diambil).",
         )
         return redirect("rentals:staff_order_list")
+
+    # Audit akses PII: halaman ini menampilkan NIK & telepon UTUH.
+    # Dicatat pada GET maupun POST karena form pemeriksaan sudah memuat NIK
+    # di halaman — bukan hanya saat submit.
+    if order.user_id != request.user.pk:
+        log_event(
+            request,
+            SecurityEvent.PII_REVEALED,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description=(
+                f"order={order.order_code} "
+                f"nik={_mask_id_number(order.id_card_number)} "
+                f"phone={_mask_phone(order.phone_number)} jalur=return_inspection"
+            ),
+        )
 
     form = ReturnInspectionForm(
         request.POST or None,
