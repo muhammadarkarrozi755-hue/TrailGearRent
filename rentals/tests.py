@@ -27,6 +27,7 @@ from catalog.models import Category, InventoryLog, Product
 from . import services
 from .models import Cart, CartItem, RentalOrder, RentalOrderItem
 from .services import CartError, OrderTransitionError, StockError
+from .constants import MAX_CART_ITEM_QTY
 
 User = get_user_model()
 
@@ -166,10 +167,23 @@ class AddToCartViewTests(RentalTestBase):
         self.assertEqual(cart.items.first().quantity, 2)
 
     def test_quantity_exceeds_stock_rejected(self):
+        # Pakai jumlah yang masih dalam batas MAX_CART_ITEM_QTY (10) tetapi
+        # melebihi stok produk (3), agar yang diuji benar-benar jalur stok dan
+        # bukan batas per-item.
         cart = Cart.objects.create(user=self.customer)
         with self.assertRaises(StockError):
             services.add_item_to_cart(
-                cart, self.product, start_date=TOMORROW, duration_days=1, quantity=99
+                cart, self.product, start_date=TOMORROW, duration_days=1, quantity=5
+            )
+        self.assertEqual(cart.items.count(), 0)
+
+    def test_quantity_over_per_item_limit_rejected(self):
+        """Batas jumlah unit per baris keranjang (anti-DoS)."""
+        cart = Cart.objects.create(user=self.customer)
+        with self.assertRaises(CartError):
+            services.add_item_to_cart(
+                cart, self.product, start_date=TOMORROW, duration_days=1,
+                quantity=MAX_CART_ITEM_QTY + 1,
             )
         self.assertEqual(cart.items.count(), 0)
 

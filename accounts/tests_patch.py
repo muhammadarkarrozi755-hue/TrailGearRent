@@ -1020,6 +1020,8 @@ class P18RateLimitAtomicityTests(PatchVerificationBase):
     def test_concurrent_bumps_do_not_lose_updates(self):
         import threading
 
+        from django.db import connections
+
         from accounts import ratelimit
 
         key = "rl:test:concurrent"
@@ -1033,6 +1035,13 @@ class P18RateLimitAtomicityTests(PatchVerificationBase):
                     ratelimit.bump(key, 60)
             except Exception as exc:  # pragma: no cover
                 errors.append(exc)
+            finally:
+                # Advisory lock memakai koneksi DB. Setiap thread membuka
+                # koneksi sendiri; tutup di sini supaya tidak tertinggal sebagai
+                # sesi "idle in transaction" yang membuat test DB tidak bisa
+                # di-drop pada teardown.
+                for conn in connections.all():
+                    conn.close()
 
         for _ in range(8):
             thread = threading.Thread(target=worker)
@@ -1045,8 +1054,44 @@ class P18RateLimitAtomicityTests(PatchVerificationBase):
         self.assertEqual(
             ratelimit.attempt_count(key),
             8 * 20,
-            "file lock harus mencegah lost update pada counter rate limit",
+            "advisory lock harus mencegah lost update pada counter rate limit",
         )
+
+    def test_cache_backend_shares_state_across_processes(self):
+        """R1: counter harus dibagi lintas proses, bukan lokal-per-proses.
+
+        FileBasedCache membuat batas rate limit efektif menjadi N x lipat saat
+        dipakai N worker. DatabaseCache menyimpan counter di tabel bersama.
+
+        Catatan: Django mengganti CACHES menjadi LocMemCache selama test
+        berjalan, jadi konfigurasi dibaca dari berkas settings sumbernya —
+        bukan dari django.conf.settings yang sudah di-override test runner.
+        """
+        import inspect
+
+        import config.settings as proj_settings
+
+        src = inspect.getsource(proj_settings)
+        self.assertIn("django.core.cache.backends.db.DatabaseCache", src)
+        self.assertNotIn(
+            "django.core.cache.backends.filebased.FileBasedCache",
+            src,
+            "FileBasedCache lokal-per-proses membuat rate limit N x lipat",
+        )
+
+    def test_advisory_lock_is_process_global(self):
+        """R1: lock memakai pg_advisory_xact_lock, bukan file lock per-proses."""
+        from accounts import ratelimit
+
+        self.assertTrue(
+            hasattr(ratelimit, "_KeyLock"),
+            "kelas kunci harus tetap ada sebagai antarmuka",
+        )
+        import inspect
+
+        src = inspect.getsource(ratelimit._KeyLock)
+        self.assertIn("pg_advisory_xact_lock", src)
+        self.assertNotIn("locks.lock", src, "file lock tidak lintas proses")
 
     def test_bump_still_works_sequentially(self):
         from accounts import ratelimit
@@ -1072,3 +1117,137 @@ class P19DatabaseTlsTests(PatchVerificationBase):
             {"require", "verify-ca", "verify-full"},
             "sslmode minimal 'require' agar kredensial DB tidak lewat plaintext",
         )
+
+
+# ---------------------------------------------------------------- R2
+class R2UploadAndCartLimitsTests(PatchVerificationBase):
+    """Batas jumlah (bukan hanya ukuran) untuk multipart dan keranjang."""
+
+    def test_upload_count_limits_configured(self):
+        from django.conf import settings as dj_settings
+
+        self.assertLessEqual(
+            dj_settings.DATA_UPLOAD_MAX_NUMBER_FILES, 10,
+            "batas jumlah berkas per request harus ketat",
+        )
+        self.assertLessEqual(
+            dj_settings.DATA_UPLOAD_MAX_NUMBER_FIELDS, 500,
+            "batas jumlah field per request harus ketat",
+        )
+
+    def test_cart_item_count_limit(self):
+        from rentals import services
+        from rentals.constants import MAX_CART_ITEMS
+        from rentals.models import Cart
+        from rentals.services import CartError
+
+        self.category = Category.objects.create(
+            name="R2 Kategori", slug="r2-kategori", order=1, is_active=True
+        )
+        customer = self.make_user(username="r2user", email="r2@example.com")
+        cart, _ = Cart.objects.get_or_create(user=customer)
+        for i in range(MAX_CART_ITEMS):
+            product = Product.objects.create(
+                category=self.category,
+                name=f"R2 Item {i}",
+                slug=f"r2-item-{i}",
+                price_per_day=10000,
+                total_stock=10,
+                available_stock=10,
+                is_active=True,
+            )
+            services.add_item_to_cart(
+                cart, product, start_date=TOMORROW, duration_days=1, quantity=1
+            )
+        extra = Product.objects.create(
+            category=self.category,
+            name="R2 Item over",
+            slug="r2-item-over",
+            price_per_day=10000,
+            total_stock=10,
+            available_stock=10,
+            is_active=True,
+        )
+        with self.assertRaises(CartError):
+            services.add_item_to_cart(
+                cart, extra, start_date=TOMORROW, duration_days=1, quantity=1
+            )
+
+
+# ---------------------------------------------------------------- R3
+class R3DatabaseConstraintTests(PatchVerificationBase):
+    """Invarian stok & status ditegakkan database, bukan hanya services.py."""
+
+    def setUp(self):
+        super().setUp()
+        from accounts.roles import ROLE_CUSTOMER, assign_role
+
+        self.category = Category.objects.create(
+            name="R3 Kategori", slug="r3-kategori", order=1, is_active=True
+        )
+        self.product = Product.objects.create(
+            category=self.category,
+            name="R3 Produk",
+            slug="r3-produk",
+            price_per_day=25000,
+            total_stock=5,
+            available_stock=5,
+            is_active=True,
+        )
+        self.customer = self.make_user(username="r3user", email="r3@example.com")
+        assign_role(self.customer, ROLE_CUSTOMER)
+
+    def test_product_stock_constraints_exist(self):
+        from django.db import connection
+
+        with connection.cursor() as cur:
+            cur.execute(
+                "select conname from pg_constraint where conname like 'ck_product_%'"
+            )
+            names = {row[0] for row in cur.fetchall()}
+        for expected in (
+            "ck_product_stock_nonneg",
+            "ck_product_stock_le_total",
+            "ck_product_price_nonneg",
+            "ck_product_total_stock_nonneg",
+        ):
+            self.assertIn(expected, names)
+
+    def test_order_constraints_exist(self):
+        from django.db import connection
+
+        with connection.cursor() as cur:
+            cur.execute(
+                "select conname from pg_constraint where conname like 'ck_order_%'"
+            )
+            names = {row[0] for row in cur.fetchall()}
+        for expected in (
+            "ck_order_return_after_pickup",
+            "ck_order_total_fine_nonneg",
+            "ck_order_grand_total_nonneg",
+        ):
+            self.assertIn(expected, names)
+
+    def test_negative_stock_rejected_by_database(self):
+        from django.db import IntegrityError, transaction
+        from django.db.models import F
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Product.objects.filter(pk=self.product.pk).update(
+                    available_stock=-1
+                )
+                # paksa constraint dievaluasi
+                list(Product.objects.filter(pk=self.product.pk))
+        self.product.refresh_from_db()
+        self.assertGreaterEqual(self.product.available_stock, 0)
+
+    def test_stock_over_total_rejected_by_database(self):
+        from django.db import IntegrityError, transaction
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Product.objects.filter(pk=self.product.pk).update(
+                    available_stock=self.product.total_stock + 5
+                )
+                list(Product.objects.filter(pk=self.product.pk))

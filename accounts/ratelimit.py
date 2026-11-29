@@ -7,19 +7,16 @@ Konfigurasi (settings.py):
 - RATE_LIMIT_REGISTER_ATTEMPTS / RATE_LIMIT_REGISTER_WINDOW
 - RATE_LIMIT_LOGIN_ATTEMPTS    / RATE_LIMIT_LOGIN_WINDOW
 
-Catatan: CACHES di settings memakai FileBasedCache agar counter bertahan
-melewati restart `runserver`.
+CACHES di settings memakai DatabaseCache (bawaan Django) agar counter dibagi
+lintas proses: dengan N worker, batas efektif tetap N (bukan N x lipat) seperti
+pada FileBasedCache yang lokal-per-proses. Lihat catatan di settings.py.
 """
 
 import hashlib
-import os
-import time
 
 from django.conf import settings
 from django.core.cache import cache
-from django.core.files import locks
-
-LOCK_DIR = settings.BASE_DIR / ".cache" / "ratelimit-locks"
+from django.db import connection, transaction
 
 
 def client_ip(request):
@@ -67,61 +64,60 @@ def is_blocked(key, limit):
 
 
 class _KeyLock:
-    """Mutex per-kunci berbasis file lock (stdlib fcntl/msvcrt).
+    """Mutex per-kunci berbasis PostgreSQL advisory lock (tanpa paket luar).
 
     ``cache.incr()`` pada backend file/database bukan operasi atomik sejati
     (get lalu set), sehingga dua request paralel bisa saling menimpa dan
     hitungan jadi lebih rendah dari seharusnya — artinya rate limit bisa
-    dilewati dengan request bersamaan. File lock menutup celah itu tanpa
-    layanan eksternal.
+    dilewati dengan request bersamaan.
+
+    Versi sebelumnya memakai file lock (fcntl), yang benar hanya untuk SATU
+    proses: kunci tersebut tidak menyeberangi worker gunicorn maupun host.
+    Advisory lock PostgreSQL bersifat lintas-koneksi dan lintas-proses.
+
+    Dipakai bersama ``transaction.atomic()`` sehingga ``pg_advisory_xact_lock``
+    otomatis dilepas saat transaksi selesai — tidak ada lock yatim kalau worker
+    mati di tengah jalan.
     """
 
     def __init__(self, key, timeout=5.0):
-        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
-        self.path = os.path.join(LOCK_DIR, f"{digest}.lock")
-        self.timeout = timeout
-        self.fh = None
+        # Advisory lock butuh bigint; 8 byte pertama SHA-256 cukup unik.
+        digest = hashlib.sha256(key.encode("utf-8")).digest()[:8]
+        self.ident = int.from_bytes(digest, "big", signed=True)
+        self.timeout_ms = max(1, int(timeout * 1000))
+        self.acquired = False
 
     def __enter__(self):
-        LOCK_DIR.mkdir(parents=True, exist_ok=True)
-        deadline = time.monotonic() + self.timeout
-        self.fh = open(self.path, "a+b")
-        while True:
+        with connection.cursor() as cur:
+            # Set local: batas waktu tunggu, bukan batas kepemilikan.
+            cur.execute("SET LOCAL lock_timeout = %s", [f"{self.timeout_ms}ms"])
             try:
-                locks.lock(self.fh, locks.LOCK_EX | locks.LOCK_NB)
-                return self
-            except (BlockingIOError, OSError):
-                if time.monotonic() >= deadline:
-                    # Habis waktu tunggu: lanjut tanpa lock (fail-open) supaya
-                    # pemakaian login tidak pernah macet gara-gara rate limit.
-                    return self
-                time.sleep(0.01)
+                cur.execute("SELECT pg_advisory_xact_lock(%s)", [self.ident])
+                self.acquired = True
+            except Exception:
+                # Habis waktu tunggu: lanjut tanpa lock (fail-open) supaya
+                # pemakaian login tidak pernah macet gara-gara rate limit.
+                self.acquired = False
+        return self
 
     def __exit__(self, *exc):
-        if self.fh is not None:
-            try:
-                locks.unlock(self.fh)
-            except Exception:  # pragma: no cover
-                pass
-            try:
-                self.fh.close()
-            except Exception:  # pragma: no cover
-                pass
-            self.fh = None
+        # Lock transaksi dilepas otomatis oleh PostgreSQL saat COMMIT/ROLLBACK;
+        # tidak ada yang perlu dibersihkan di sisi Python.
         return False
 
 
 def bump(key, window):
     """Naikkan counter. Kembalikan nilai setelah dinaikkan (atomik per kunci)."""
-    with _KeyLock(key):
-        if cache.add(key, 1, window):
-            return 1
-        try:
-            return cache.incr(key)
-        except ValueError:
-            # Key hilang/kedaluwarsa di antara add dan incr.
-            cache.set(key, 1, window)
-            return 1
+    with transaction.atomic():
+        with _KeyLock(key):
+            if cache.add(key, 1, window):
+                return 1
+            try:
+                return cache.incr(key)
+            except ValueError:
+                # Key hilang/kedaluwarsa di antara add dan incr.
+                cache.set(key, 1, window)
+                return 1
 
 
 def register_bump(ip):

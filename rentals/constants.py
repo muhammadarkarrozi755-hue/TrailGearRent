@@ -6,6 +6,13 @@ WHATSAPP_NUMBER = "6287812000155"
 # Tarif denda keterlambatan harian tetap (Rp 10.000 / hari).
 LATE_FEE_PER_DAY = 10_000
 
+# Batas keranjang (anti-DoS & anti-penyalahgunaan).
+# Tanpa batas ini, satu keranjang bisa berisi ratusan baris sehingga setiap
+# render, validasi stok, dan pembuatan order memproses data yang tidak wajar.
+MAX_CART_ITEMS = 20      # jumlah baris unik (produk + tanggal + durasi)
+MAX_CART_ITEM_QTY = 10   # jumlah unit per baris
+MAX_CART_TOTAL_UNITS = 50  # total unit seluruh baris
+
 BANK_ACCOUNTS = [
     {
         "method": "TRANSFER_BCA",

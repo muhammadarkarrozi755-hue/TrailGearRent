@@ -164,6 +164,27 @@ class Product(models.Model):
             models.Index(fields=["category", "is_active"], name="idx_product_cat_active"),
             models.Index(fields=["is_featured", "is_active"], name="idx_product_featured"),
         ]
+        # Invarian stok ditegakkan database, bukan hanya services.py. Tanpa
+        # constraint ini, jalur kode baru (shell, admin, manajemen command) bisa
+        # membuat stok negatif atau melebihi total tanpa error.
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(available_stock__gte=0),
+                name="ck_product_stock_nonneg",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(available_stock__lte=models.F("total_stock")),
+                name="ck_product_stock_le_total",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(price_per_day__gte=0),
+                name="ck_product_price_nonneg",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(total_stock__gte=0),
+                name="ck_product_total_stock_nonneg",
+            ),
+        ]
 
     def clean(self):
         super().clean()

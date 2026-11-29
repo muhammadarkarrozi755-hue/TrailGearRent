@@ -332,6 +332,31 @@ class RentalOrder(models.Model):
             models.Index(fields=["status", "-created_at"], name="idx_order_status"),
             models.Index(fields=["user", "-created_at"], name="idx_order_user"),
         ]
+        # Invarian tanggal & nominal ditegakkan database. Bug di service atau
+        # penulisan langsung lewat shell/admin tidak bisa melanggar rentang
+        # tanggal sewa atau membuat denda negatif.
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(return_plan_date__gte=models.F("pickup_plan_date")),
+                name="ck_order_return_after_pickup",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(total_fine__gte=0),
+                name="ck_order_total_fine_nonneg",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(damage_fine__gte=0),
+                name="ck_order_damage_fine_nonneg",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(overdue_fine__gte=0),
+                name="ck_order_overdue_fine_nonneg",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(grand_total__gte=0),
+                name="ck_order_grand_total_nonneg",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.order_code} — {self.full_name}"

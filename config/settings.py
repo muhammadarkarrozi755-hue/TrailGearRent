@@ -274,10 +274,22 @@ PERMISSIONS_POLICY = (
 
 CACHE_DIR = BASE_DIR / ".cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+# Cache backend untuk rate limit.
+#
+# DatabaseCache (bawaan Django) dipakai, BUKAN FileBasedCache, karena
+# FileBasedCache bersifat lokal-per-proses: dengan N worker gunicorn tiap worker
+# menghitung sendiri sehingga batas rate limit efektif menjadi N x lipat.
+# DatabaseCache menyimpan counter di tabel bersama, jadi seluruh worker berbagi
+# angka yang sama. Tidak ada paket tambahan — cukup `manage.py createcachetable`.
+#
+# Untuk skala lebih besar, set DJANGO_CACHE_URL=redis://... (butuh paket redis,
+# di luar batasan "tanpa pihak ketiga" saat ini).
+CACHE_TABLE = os.environ.get("DJANGO_CACHE_TABLE", "trailgear_cache_table")
 CACHES = {
     "default": {
-        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
-        "LOCATION": str(CACHE_DIR),
+        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+        "LOCATION": CACHE_TABLE,
         "TIMEOUT": 300,
         "OPTIONS": {"MAX_ENTRIES": 5000},
     }
@@ -383,6 +395,13 @@ MEDIA_ROOT = BASE_DIR / "media"
 # nilai Django dibuat sedikit di atasnya agar berkas 5 MB tidak ditolak lebih dulu.
 FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 DATA_UPLOAD_MAX_MEMORY_SIZE = 6 * 1024 * 1024
+
+# Batas JUMLAH, bukan hanya ukuran. Default Django (1000 field / 100 file)
+# terlalu longgar: form multipart berisi banyak berkas tetap bisa menekan memori
+# dan disk sebelum validator bisnis sempat berjalan. Aplikasi ini hanya pernah
+# memerlukan satu berkas per form (bukti pembayaran).
+DATA_UPLOAD_MAX_NUMBER_FILES = env_int("DJANGO_MAX_NUMBER_FILES", 5)
+DATA_UPLOAD_MAX_NUMBER_FIELDS = env_int("DJANGO_MAX_NUMBER_FIELDS", 200)
 
 
 # Email.

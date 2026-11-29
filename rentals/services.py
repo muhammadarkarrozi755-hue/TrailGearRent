@@ -17,7 +17,12 @@ from django.db import transaction
 
 from catalog.models import InventoryLog, Product
 
-from .constants import LATE_FEE_PER_DAY
+from .constants import (
+    LATE_FEE_PER_DAY,
+    MAX_CART_ITEM_QTY,
+    MAX_CART_ITEMS,
+    MAX_CART_TOTAL_UNITS,
+)
 from .models import Cart, CartItem, RentalOrder, RentalOrderItem
 
 MIN_DURATION = 1
@@ -148,6 +153,8 @@ def add_item_to_cart(cart: Cart, product: Product, *, start_date, duration_days,
         raise CartError(f"Durasi sewa maksimal {MAX_DURATION} hari.")
     if quantity < 1:
         raise CartError("Jumlah unit minimal 1.")
+    if quantity > MAX_CART_ITEM_QTY:
+        raise CartError(f"Maksimal {MAX_CART_ITEM_QTY} unit per item.")
 
     if product.available_stock <= 0:
         raise StockError("Stok peralatan ini sedang habis.")
@@ -173,8 +180,37 @@ def add_item_to_cart(cart: Cart, product: Product, *, start_date, duration_days,
                 )
             item.quantity = new_quantity
             item.save(update_fields=["quantity", "updated_at"])
+        _enforce_cart_limits(cart, exclude_item_id=item.pk)
         cart.save(update_fields=["updated_at"])
     return item
+
+
+def _enforce_cart_limits(cart: Cart, *, exclude_item_id=None) -> None:
+    """Tegakkan batas jumlah baris & total unit keranjang (anti-DoS).
+
+    Dipanggil di dalam transaksi setelah baris dibuat/diperbarui, sehingga
+    batas tidak bisa dilewati dengan request paralel.
+    """
+    others = cart.items.all()
+    current = None
+    if exclude_item_id:
+        current = others.filter(pk=exclude_item_id).first()
+        others = others.exclude(pk=exclude_item_id)
+
+    rows = others.count() + (1 if current else 0)
+    if rows > MAX_CART_ITEMS:
+        raise CartError(
+            f"Keranjang maksimal {MAX_CART_ITEMS} item. Hapus sebagian dulu."
+        )
+
+    total_units = sum(i.quantity for i in others)
+    if current:
+        total_units += current.quantity
+    if total_units > MAX_CART_TOTAL_UNITS:
+        raise CartError(
+            f"Total unit di keranjang maksimal {MAX_CART_TOTAL_UNITS}. "
+            "Kurangi jumlahnya dulu."
+        )
 
 
 def update_item_quantity(item: CartItem, quantity: int) -> CartItem:
