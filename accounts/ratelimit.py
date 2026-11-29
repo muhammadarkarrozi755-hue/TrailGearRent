@@ -13,6 +13,7 @@ pada FileBasedCache yang lokal-per-proses. Lihat catatan di settings.py.
 """
 
 import hashlib
+import time
 
 from django.conf import settings
 from django.core.cache import cache
@@ -55,12 +56,29 @@ def login_keys(ip, identifier):
     return keys
 
 
-def attempt_count(key):
-    return int(cache.get(key, 0) or 0)
+def _prune(stamps, window, now):
+    """Buang timestamp yang sudah keluar dari jendela."""
+    batas = now - window
+    return [t for t in stamps if t > batas]
 
 
-def is_blocked(key, limit):
-    return attempt_count(key) >= limit
+def attempt_count(key, window=None):
+    """Jumlah percobaan pada kunci ini.
+
+    Dengan ``window`` diisi, hanya timestamp di dalam jendela yang dihitung
+    (sliding window). Tanpa ``window``, seluruh timestamp dihitung — dipakai
+    untuk laporan status, bukan untuk keputusan blokir.
+    """
+    raw = cache.get(key)
+    if not raw:
+        return 0
+    if isinstance(raw, int):
+        # kompatibilitas nilai lama (fixed window)
+        return raw
+    stamps = [float(t) for t in raw]
+    if window is None:
+        return len(stamps)
+    return len(_prune(stamps, window, time.time()))
 
 
 class _KeyLock:
@@ -107,7 +125,15 @@ class _KeyLock:
 
 
 def bump(key, window):
-    """Naikkan counter. Kembalikan nilai setelah dinaikkan (atomik per kunci)."""
+    """Naikkan counter. Kembalikan nilai setelah dinaikkan (atomik per kunci).
+
+    .. deprecated::
+       Ini fixed window: counter dimulai dari nol saat kunci dibuat dan
+       kedaluwarsa sekaligus setelah ``window`` detik. Kekurangannya, penyerang
+       bisa memakai habis jatah di ujung jendela lalu langsung memakai jatah
+       baru di jendela berikutnya (burst 2x). Gunakan :func:`hit` untuk sliding
+       window yang benar.
+    """
     with transaction.atomic():
         with _KeyLock(key):
             if cache.add(key, 1, window):
@@ -120,23 +146,69 @@ def bump(key, window):
                 return 1
 
 
+def hit(key, window):
+    """Catat satu percobaan dengan **sliding window**. Kembalikan jumlah
+    percobaan yang masih berada di dalam jendela (termasuk yang ini).
+
+    Fixed window (``cache.incr`` + TTL) punya celah di batas jendela: penyerang
+    bisa menghabiskan jatah di detik ke-599 lalu langsung mendapat jatah penuh
+    di detik ke-601 — 2x batas dalam hitungan detik. Sliding window menyimpan
+    timestamp tiap percobaan, sehingga jatah benar-benar "bergerak" mengikuti
+    waktu dan burst semacam itu tidak mungkin.
+
+    Nilai disimpan di cache bersama (DatabaseCache) dan dimodifikasi di dalam
+    advisory lock, jadi tetap benar untuk banyak worker sekaligus.
+    """
+    now = time.time()
+    with transaction.atomic():
+        with _KeyLock(key):
+            raw = cache.get(key)
+            stamps = [float(t) for t in raw] if raw else []
+            stamps = _prune(stamps, window, now)
+            stamps.append(now)
+            # TTL = window + margin, supaya entri yang tak pernah diakses lagi
+            # tetap dibersihkan oleh cache (bukan menumpuk selamanya).
+            cache.set(key, stamps, window + 60)
+            return len(stamps)
+
+
+def count(key, window):
+    """Jumlah percobaan yang masih di dalam jendela, tanpa menambah."""
+    raw = cache.get(key)
+    if not raw:
+        return 0
+    return len(_prune([float(t) for t in raw], window, time.time()))
+
+
+def is_blocked(key, limit, window=None):
+    """True bila percobaan dalam jendela sudah mencapai ``limit``."""
+    if window is None:
+        return count(key, 10**9) >= limit
+    return count(key, window) >= limit
+
+
 def register_bump(ip):
-    return bump(register_key(ip), settings.RATE_LIMIT_REGISTER_WINDOW)
+    return hit(register_key(ip), settings.RATE_LIMIT_REGISTER_WINDOW)
 
 
 def register_blocked(ip):
-    return is_blocked(register_key(ip), settings.RATE_LIMIT_REGISTER_ATTEMPTS)
+    return is_blocked(
+        register_key(ip),
+        settings.RATE_LIMIT_REGISTER_ATTEMPTS,
+        settings.RATE_LIMIT_REGISTER_WINDOW,
+    )
 
 
 def login_blocked(ip, identifier):
     limit = settings.RATE_LIMIT_LOGIN_ATTEMPTS
-    return any(is_blocked(k, limit) for k in login_keys(ip, identifier))
+    window = settings.RATE_LIMIT_LOGIN_WINDOW
+    return any(is_blocked(k, limit, window) for k in login_keys(ip, identifier))
 
 
 def login_bump(ip, identifier):
     window = settings.RATE_LIMIT_LOGIN_WINDOW
     for key in login_keys(ip, identifier):
-        bump(key, window)
+        hit(key, window)
 
 
 def login_reset(ip, identifier):
@@ -177,9 +249,11 @@ def reset_all():
 
 def ip_status(ip):
     """Status counter rate-limit saat ini untuk satu IP."""
-    reg_cnt = attempt_count(register_key(ip))
+    reg_win = settings.RATE_LIMIT_REGISTER_WINDOW
+    log_win = settings.RATE_LIMIT_LOGIN_WINDOW
+    reg_cnt = attempt_count(register_key(ip), reg_win)
     reg_lim = settings.RATE_LIMIT_REGISTER_ATTEMPTS
-    log_cnt = attempt_count(login_keys(ip, None)[0])
+    log_cnt = attempt_count(login_keys(ip, None)[0], log_win)
     log_lim = settings.RATE_LIMIT_LOGIN_ATTEMPTS
     return {
         "ip": ip,

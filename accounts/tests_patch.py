@@ -1251,3 +1251,150 @@ class R3DatabaseConstraintTests(PatchVerificationBase):
                     available_stock=self.product.total_stock + 5
                 )
                 list(Product.objects.filter(pk=self.product.pk))
+
+
+# ---------------------------------------------------------------- R2-2
+class R2LockoutViaAuthenticateTests(PatchVerificationBase):
+    """Lockout harus berlaku di SETIAP backend, bukan hanya di view.
+
+    Temuan: ``AUTHENTICATION_BACKENDS`` berisi ``ModelBackend`` bawaan yang
+    tidak mengenal ``locked_until``. Django mencoba backend berurutan dan
+    berhenti di yang pertama mengembalikan user, sehingga akun terkunci tetap
+    menerima password benar lewat backend tersebut. Efek gandanya: penyerang
+    bisa mengunci akun orang lain (DoS) karena korban tidak bisa masuk.
+    """
+
+    def setUp(self):
+        super().setUp()
+        from accounts.roles import ROLE_CUSTOMER, assign_role
+
+        self.user = self.make_user(
+            username="terkunci", email="terkunci@example.com", password="Benar1!Baik"
+        )
+        assign_role(self.user, ROLE_CUSTOMER)
+
+    def _lock(self):
+        from django.conf import settings as dj_settings
+
+        for _ in range(dj_settings.ACCOUNT_LOCKOUT_THRESHOLD):
+            self.user.register_failed_login()
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.is_locked, "prasyarat: akun harus terkunci")
+
+    def test_no_backend_accepts_locked_account(self):
+        """Setiap backend pada AUTHENTICATION_BACKENDS harus menolak."""
+        from django.conf import settings as dj_settings
+        from django.utils.module_loading import import_string
+
+        self._lock()
+        for path in dj_settings.AUTHENTICATION_BACKENDS:
+            backend = import_string(path)()
+            result = backend.authenticate(
+                None, username=self.user.username, password="Benar1!Baik"
+            )
+            self.assertIsNone(
+                result,
+                f"{path} menerima password benar untuk akun terkunci",
+            )
+
+    def test_authenticate_rejects_locked_account(self):
+        """Jalur authenticate() langsung (tanpa view) juga harus ditolak."""
+        from django.contrib.auth import authenticate
+
+        self._lock()
+        self.assertIsNone(
+            authenticate(username=self.user.username, password="Benar1!Baik")
+        )
+        self.assertIsNone(
+            authenticate(username=self.user.email, password="Benar1!Baik"),
+            "lockout juga harus berlaku saat login memakai email",
+        )
+
+    def test_unlocked_account_still_works(self):
+        """Kontrol: setelah lock dilepas, login normal kembali berhasil."""
+        from django.contrib.auth import authenticate
+
+        self._lock()
+        self.user.reset_login_lock()
+        self.user.refresh_from_db()
+        self.assertIsNotNone(
+            authenticate(username=self.user.username, password="Benar1!Baik")
+        )
+        self.assertIsNone(authenticate(username=self.user.username, password="Salah1!Xx"))
+
+    def test_locking_backend_is_subclass_of_model_backend(self):
+        """Pastikan pengganti tetap punya seluruh perilaku ModelBackend."""
+        from django.contrib.auth.backends import ModelBackend
+
+        from accounts.backends import LockingModelBackend
+
+        self.assertTrue(issubclass(LockingModelBackend, ModelBackend))
+        self.assertTrue(hasattr(LockingModelBackend, "get_user"))
+        self.assertTrue(hasattr(LockingModelBackend, "has_perm"))
+
+
+# ---------------------------------------------------------------- R4
+class R4SlidingWindowTests(PatchVerificationBase):
+    """Rate limit harus sliding window, bukan fixed window.
+
+    Fixed window (counter + TTL) membolehkan burst 2x: habiskan jatah di ujung
+    jendela, lalu jatah penuh tersedia lagi begitu TTL habis. Sliding window
+    menyimpan timestamp tiap percobaan sehingga jatah bergerak mengikuti waktu.
+    """
+
+    WINDOW = 3
+    LIMIT = 5
+
+    def setUp(self):
+        super().setUp()
+        self.key = "rl:test:sliding"
+
+    def test_count_within_window_only(self):
+        from accounts import ratelimit
+
+        cache.delete(self.key)
+        for _ in range(self.LIMIT):
+            ratelimit.hit(self.key, self.WINDOW)
+        self.assertEqual(ratelimit.attempt_count(self.key, self.WINDOW), self.LIMIT)
+
+    def test_blocked_immediately_after_limit(self):
+        from accounts import ratelimit
+
+        cache.delete(self.key)
+        for _ in range(self.LIMIT):
+            ratelimit.hit(self.key, self.WINDOW)
+        self.assertTrue(ratelimit.is_blocked(self.key, self.LIMIT, self.WINDOW))
+
+    def test_no_burst_at_window_boundary(self):
+        """Inti perbaikan: lewat sedikit dari batas fixed window tetap diblokir.
+
+        Dengan fixed window, tidur 1 detik dari window 3 detik cukup membuat
+        counter reset dan LIMIT percobaan baru langsung lolos.
+        """
+        import time
+
+        from accounts import ratelimit
+
+        cache.delete(self.key)
+        for _ in range(self.LIMIT):
+            ratelimit.hit(self.key, self.WINDOW)
+        self.assertTrue(ratelimit.is_blocked(self.key, self.LIMIT, self.WINDOW))
+
+        time.sleep(1.0)  # fixed window: sudah akan reset; sliding: belum
+        self.assertTrue(
+            ratelimit.is_blocked(self.key, self.LIMIT, self.WINDOW),
+            "sliding window tidak boleh reset sebelum timestamp keluar jendela",
+        )
+
+    def test_expires_after_full_window(self):
+        """Timestamp benar-benar hilang setelah jendela lewat."""
+        import time
+
+        from accounts import ratelimit
+
+        cache.delete(self.key)
+        for _ in range(self.LIMIT):
+            ratelimit.hit(self.key, self.WINDOW)
+        time.sleep(self.WINDOW + 0.4)
+        self.assertEqual(ratelimit.attempt_count(self.key, self.WINDOW), 0)
+        self.assertFalse(ratelimit.is_blocked(self.key, self.LIMIT, self.WINDOW))

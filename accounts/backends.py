@@ -13,6 +13,27 @@ from django.contrib.auth.backends import ModelBackend
 from django.db.models import Q
 
 
+def _lock_check(identifier):
+    """Kembalikan True bila akun untuk identifier ini sedang terkunci.
+
+    Dipakai bersama oleh kedua backend: begitu satu jalur lupa memeriksa,
+    jalur lainnya tetap menolak. Tanpa ini, ``ModelBackend`` bawaan menerima
+    password yang benar walau ``locked_until`` masih berlaku (temuan: lockout
+    bisa dilewati, sekaligus akun sah bisa dikunci orang lain / DoS).
+    """
+    if not identifier:
+        return False
+    UserModel = get_user_model()
+    user = (
+        UserModel._default_manager.filter(
+            Q(username__iexact=identifier) | Q(email__iexact=identifier)
+        )
+        .order_by("id")
+        .first()
+    )
+    return bool(user is not None and user.is_locked)
+
+
 class EmailOrUsernameBackend(ModelBackend):
     def authenticate(self, request, username=None, password=None, **kwargs):
         UserModel = get_user_model()
@@ -51,3 +72,28 @@ class EmailOrUsernameBackend(ModelBackend):
         if user.check_password(password) and self.user_can_authenticate(user):
             return user
         return None
+
+
+class LockingModelBackend(ModelBackend):
+    """``ModelBackend`` dengan pemeriksaan lockout.
+
+    Django mencoba ``AUTHENTICATION_BACKENDS`` berurutan dan berhenti di backend
+    pertama yang mengembalikan user. ``ModelBackend`` bawaan tidak mengenal
+    ``locked_until``, sehingga akun yang terkunci tetap bisa masuk lewat backend
+    itu — dan itu membuat akun sah bisa dikunci orang lain (DoS) sekaligus
+    melemahkan lockout.
+
+    Subclass ini menutup celah tersebut untuk jalur mana pun yang memanggil
+    ``authenticate()`` tanpa memeriksa lockout lebih dulu.
+    """
+
+    def authenticate(self, request, username=None, password=None, **kwargs):
+        UserModel = get_user_model()
+        identifier = username or kwargs.get(UserModel.USERNAME_FIELD)
+        if identifier and password is not None:
+            identifier = str(identifier).strip()
+            if _lock_check(identifier):
+                return None
+        return super().authenticate(
+            request, username=username, password=password, **kwargs
+        )

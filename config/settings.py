@@ -144,7 +144,11 @@ AUTH_USER_MODEL = "accounts.User"
 # sebagai cadangan (pengecekan permission / verifikasi hash).
 AUTHENTICATION_BACKENDS = [
     "accounts.backends.EmailOrUsernameBackend",
-    "django.contrib.auth.backends.ModelBackend",
+    # ModelBackend bawaan tidak mengenal locked_until. Subclass ini menutup
+    # celah lockout untuk jalur mana pun yang memanggil authenticate() langsung
+    # (tanpa lewat view), sehingga akun sah tidak bisa dikunci orang lain
+    # sekaligus tetap aman terhadap bypass.
+    "accounts.backends.LockingModelBackend",
 ]
 
 LOGIN_URL = "/login/"
