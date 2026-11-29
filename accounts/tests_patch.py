@@ -22,9 +22,10 @@ from datetime import date, timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.cache import cache
+from django.core.cache import cache, caches
 from django.test import Client, RequestFactory, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from catalog.models import Category, Product
 
@@ -1398,3 +1399,93 @@ class R4SlidingWindowTests(PatchVerificationBase):
         time.sleep(self.WINDOW + 0.4)
         self.assertEqual(ratelimit.attempt_count(self.key, self.WINDOW), 0)
         self.assertFalse(ratelimit.is_blocked(self.key, self.LIMIT, self.WINDOW))
+
+
+# ---------------------------------------------------------------- R5
+class R5CachePruningTests(PatchVerificationBase):
+    """Tabel DatabaseCache tidak boleh menumpuk entri kedaluwarsa.
+
+    Django hanya membuang entri kedaluwarsa secara probabilistik (_cull saat
+    penulisan). Kunci yang tidak pernah diakses lagi tertinggal selamanya,
+    sehingga tabel membengkak. ``manage.py prune_cache`` menutup itu.
+
+    Test runner Django mengganti CACHES menjadi LocMemCache; karena perintah
+    ini memang khusus DatabaseCache, tiap test memaksa backend DatabaseCache
+    lewat override_settings.
+    """
+
+    DB_CACHE = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+            "LOCATION": "trailgear_cache_table",
+        }
+    }
+
+    def test_prune_removes_only_expired(self):
+        import time
+
+        from django.core.cache import cache
+        from django.core.management import call_command
+        from django.db import connection
+
+        with override_settings(CACHES=self.DB_CACHE):
+            caches["default"].clear()
+            for i in range(4):
+                cache.set(f"prune:expired:{i}", "x", 1)
+            cache.set("prune:aktif", "y", 3600)
+            cache.set("prune:permanen", "p", None)
+            time.sleep(2)
+
+            call_command("prune_cache", verbosity=0)
+
+            self.assertIsNone(cache.get("prune:expired:0"))
+            self.assertEqual(cache.get("prune:aktif"), "y")
+            self.assertEqual(cache.get("prune:permanen"), "p")
+
+            # Tidak ada baris kedaluwarsa yang tertinggal di tabel.
+            with connection.cursor() as cur:
+                cur.execute(
+                    f"SELECT COUNT(*) FROM {caches['default']._table} WHERE expires < %s",
+                    [timezone.now()],
+                )
+                self.assertEqual(cur.fetchone()[0], 0)
+
+    def test_dry_run_deletes_nothing(self):
+        import time
+
+        from django.core.cache import cache
+        from django.core.management import call_command
+
+        with override_settings(CACHES=self.DB_CACHE):
+            caches["default"].clear()
+            cache.set("prune:dry", "x", 1)
+            time.sleep(2)
+            call_command("prune_cache", "--dry-run", verbosity=0)
+            # Masih ada di tabel walau sudah kedaluwarsa (dry-run tidak menghapus).
+            from django.db import connection
+
+            with connection.cursor() as cur:
+                cur.execute(
+                    f"SELECT COUNT(*) FROM {caches['default']._table}",
+                )
+                self.assertGreaterEqual(cur.fetchone()[0], 1)
+
+    def test_command_rejects_non_database_cache(self):
+        """Perintah harus menolak (bukan diam-diam salah) pada backend lain."""
+        from django.core.management.base import CommandError
+        from django.test import override_settings
+
+        from django.core.management import call_command
+
+        with override_settings(
+            CACHES={
+                "default": {
+                    "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+                }
+            }
+        ):
+            from django.core.cache import caches as _caches
+
+            _caches["default"]  # pastikan backend baru dimuat
+            with self.assertRaises(CommandError):
+                call_command("prune_cache", verbosity=0)
