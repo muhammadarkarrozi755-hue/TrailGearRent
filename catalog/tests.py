@@ -110,4 +110,57 @@ class CatalogViewTests(TestCase):
         resp = self.client.get(url, {"durasi": "4"})
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, product.name)
+        self.assertContains(resp, "https://wa.me/6283129724187?text=")
+        self.assertContains(resp, "Tanya via WhatsApp")
         self.assertEqual(resp.context["estimated_total"], product.price_per_day * 4)
+
+
+class SiteInfoAndFooterPagesTests(TestCase):
+    """Pengujian kontak WA resmi, alamat Cilacap, 6 halaman footer, dan header/footer seragam."""
+
+    EXPECTED_ADDRESS = (
+        "Jl. Dr. Soetomo No.1, Karangcengis, Sidakaya, "
+        "Kec. Cilacap Sel., Kabupaten Cilacap, Jawa Tengah 53212"
+    )
+    EXPECTED_WA_DISPLAY = "+62 831-2972-4187"
+    EXPECTED_WA_PREFIX = "https://wa.me/6283129724187"
+
+    def test_six_info_pages_render_correctly(self):
+        pages = [
+            ("catalog:page_cara_sewa", "Cara Sewa"),
+            ("catalog:page_cara_jadi_member", "Cara Jadi Member"),
+            ("catalog:page_cara_pengembalian", "Cara Pengembalian"),
+            ("catalog:page_syarat_ketentuan", "Syarat dan Ketentuan"),
+            ("catalog:page_tentang_kami", "Tentang Kami"),
+            ("catalog:page_kontak", "Kontak Kami"),
+        ]
+        for url_name, title in pages:
+            with self.subTest(url_name=url_name):
+                resp = self.client.get(reverse(url_name))
+                self.assertEqual(resp.status_code, 200)
+                self.assertContains(resp, title)
+                self.assertContains(resp, self.EXPECTED_ADDRESS)
+                self.assertContains(resp, self.EXPECTED_WA_DISPLAY)
+                self.assertContains(resp, self.EXPECTED_WA_PREFIX)
+                self.assertNotContains(resp, "foresta.adv")
+                self.assertNotContains(resp, "Jl. xxx")
+
+    def test_home_and_auth_pages_use_unified_contacts_and_live_cart(self):
+        for url in [reverse("home"), reverse("accounts:login"), reverse("accounts:register")]:
+            with self.subTest(url=url):
+                resp = self.client.get(url)
+                self.assertEqual(resp.status_code, 200)
+                self.assertContains(resp, self.EXPECTED_ADDRESS)
+                self.assertContains(resp, self.EXPECTED_WA_DISPLAY)
+                self.assertContains(resp, self.EXPECTED_WA_PREFIX)
+                self.assertContains(resp, reverse("rentals:cart_detail"))
+                self.assertContains(resp, reverse("catalog:page_cara_sewa"))
+                self.assertContains(resp, reverse("catalog:page_kontak"))
+                self.assertNotContains(resp, "Jl. xxx")
+                self.assertNotContains(resp, "foresta.adv")
+
+    def test_login_forgot_password_links_to_whatsapp(self):
+        resp = self.client.get(reverse("accounts:login"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Lupa password? Hubungi admin via WhatsApp")
+        self.assertContains(resp, "reset%20password")

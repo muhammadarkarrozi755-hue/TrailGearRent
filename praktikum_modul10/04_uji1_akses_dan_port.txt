@@ -1,0 +1,33 @@
+﻿=== Uji 1A: Login password salah sebagai postgres (scram-sha-256) ===
+psql.exe : psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  password authentication failed f
+or user "postgres"
+At line:10 char:25
++ ... AppendLine((& $psql -w -h 127.0.0.1 -U postgres -d TrailGear_auth -c  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (psql: error: co...user "postgres":String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+connection to server at "127.0.0.1", port 5432 failed: FATAL:  password authentication failed for user "postgres"
+
+=== Uji 1A: Login menggunakan role terhapus (secure_user) ===
+psql.exe : psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  pg_hba.conf rejects connection f
+or host "127.0.0.1", user "secure_user", database "TrailGear_auth", SSL encryption
+At line:12 char:25
++ ... AppendLine((& $psql -w -h 127.0.0.1 -U secure_user -d TrailGear_auth  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (psql: error: co... SSL encryption:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+connection to server at "127.0.0.1", port 5432 failed: FATAL:  pg_hba.conf rejects connection for host "127.0.0.1", use
+r "secure_user", database "TrailGear_auth", no encryption
+
+=== Uji 1B: Socket Listening Port 5432 ===
+
+LocalAddress LocalPort  State OwningProcess
+------------ ---------  ----- -------------
+::1               5432 Listen          8904
+127.0.0.1         5432 Listen          8904
+
+
+
+

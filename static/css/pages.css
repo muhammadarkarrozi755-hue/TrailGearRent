@@ -1,0 +1,306 @@
+/* ============================================================
+   Halaman Informasi, Tentang TrailGear, & Kontak Kami
+   ============================================================ */
+
+.info-banner {
+  padding-bottom: 52px;
+}
+
+.info-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.72);
+  margin-bottom: 12px;
+}
+
+.info-breadcrumb a {
+  color: rgba(255, 255, 255, 0.88);
+  text-decoration: none;
+}
+
+.info-breadcrumb a:hover {
+  color: var(--brand, #70f46d);
+  text-decoration: underline;
+}
+
+.info-breadcrumb strong {
+  color: #fff;
+  font-weight: 600;
+}
+
+.info-section {
+  padding: 48px 0 72px;
+  background: #f6f7f9;
+}
+
+.info-layout {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 28px;
+  align-items: start;
+}
+
+.info-sidebar {
+  background: #fff;
+  border: 1px solid #e6e8ec;
+  border-radius: 16px;
+  padding: 20px;
+  position: sticky;
+  top: 100px;
+}
+
+.info-nav-group + .info-nav-group {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid #eef0f4;
+}
+
+.info-nav-group h6 {
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #6b7280;
+  margin: 0 0 10px;
+  font-weight: 700;
+}
+
+.info-nav-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.info-nav-group a {
+  display: block;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #1f2937;
+  text-decoration: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.info-nav-group a:hover {
+  background: #f3f4f6;
+  color: #111827;
+}
+
+.info-nav-group a.active {
+  background: #e9fbe8;
+  color: var(--brand-dark, #2d4a2c);
+  font-weight: 700;
+}
+
+.info-card {
+  background: #fff;
+  border: 1px solid #e6e8ec;
+  border-radius: 18px;
+  padding: 36px 40px;
+  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.04);
+}
+
+.info-group-pill {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--brand-dark, #2d4a2c);
+  background: #e9fbe8;
+  padding: 5px 12px;
+  border-radius: 999px;
+  margin-bottom: 12px;
+}
+
+.info-card-title {
+  font-size: 28px;
+  font-weight: 800;
+  color: #111827;
+  margin: 0 0 12px;
+}
+
+.info-intro {
+  font-size: 15.5px;
+  line-height: 1.75;
+  color: #4b5563;
+  margin: 0 0 28px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid #eef0f4;
+}
+
+.info-block + .info-block {
+  margin-top: 26px;
+}
+
+.info-block h3 {
+  font-size: 18px;
+  font-weight: 700;
+  color: #111827;
+  margin: 0 0 10px;
+}
+
+.info-block p {
+  font-size: 15px;
+  line-height: 1.75;
+  color: #374151;
+  margin: 0 0 12px;
+}
+
+.info-list {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  color: #374151;
+  font-size: 15px;
+  line-height: 1.75;
+}
+
+.info-list li + li {
+  margin-top: 6px;
+}
+
+/* Kartu Kontak Kami */
+.contact-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 28px;
+}
+
+.contact-box {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  padding: 18px 20px;
+  border-radius: 14px;
+  border: 1px solid #e6e8ec;
+  background: #f9fafb;
+}
+
+.contact-box--wa {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.contact-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  color: #111827;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.contact-box--wa .contact-icon {
+  background: #16a34a;
+  border-color: #16a34a;
+  color: #fff;
+}
+
+.contact-box h3 {
+  font-size: 14px;
+  font-weight: 700;
+  color: #111827;
+  margin: 0 0 4px;
+}
+
+.contact-box p {
+  font-size: 14px;
+  line-height: 1.6;
+  color: #374151;
+  margin: 0;
+}
+
+.contact-box p a {
+  color: #111827;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.contact-box p a:hover {
+  text-decoration: underline;
+}
+
+.info-wa-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: #16a34a;
+  color: #fff !important;
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.info-wa-btn:hover {
+  background: #15803d;
+  transform: translateY(-1px);
+}
+
+.info-cta {
+  margin-top: 34px;
+  padding: 22px 24px;
+  border-radius: 14px;
+  background: #111827;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.info-cta strong {
+  display: block;
+  font-size: 16px;
+  margin-bottom: 4px;
+}
+
+.info-cta p {
+  margin: 0;
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.info-cta-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.info-cta .info-wa-btn {
+  margin-top: 0;
+}
+
+@media (max-width: 900px) {
+  .info-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .info-sidebar {
+    position: static;
+  }
+
+  .info-card {
+    padding: 26px 22px;
+  }
+
+  .contact-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -908,7 +908,7 @@ class PaymentProofTests(RentalTestBase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Unggah bukti transfer")
         self.assertContains(response, "Informasi Pembayaran")
-        self.assertContains(response, "https://wa.me/6287812000155?text=")
+        self.assertContains(response, "https://wa.me/6283129724187?text=")
         self.assertContains(response, self.order.order_code)
 
     def test_staff_table_shows_proof_badge(self):

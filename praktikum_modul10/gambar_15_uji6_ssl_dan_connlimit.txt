@@ -1,0 +1,18 @@
+==============================================================================
+  GAMBAR 15  |  Pengujian Tambahan 6 (Enkripsi SSL/TLS Lokal & Kuota Koneksi tg_user)
+  Verifikasi Sesi TLSv1.3 pada pg_stat_ssl dan rolconnlimit = 40 pada tg_user
+  Catatan : Prompt 'TrailGear_auth=>' menandakan sesi terhubung sebagai non-superuser tg_user
+==============================================================================
+
+TrailGear_auth=> SELECT inet_client_addr(), ssl, version, cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid();
+ inet_client_addr | ssl | version |         cipher         
+------------------+-----+---------+------------------------
+ 127.0.0.1        | t   | TLSv1.3 | TLS_AES_256_GCM_SHA384
+(1 row)
+
+TrailGear_auth=> SELECT rolname, rolconnlimit FROM pg_roles WHERE rolname = 'tg_user';
+ rolname | rolconnlimit 
+---------+--------------
+ tg_user |           40
+(1 row)
+

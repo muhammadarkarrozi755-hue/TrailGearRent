@@ -1,0 +1,33 @@
+==============================================================================
+  GAMBAR 2  |  Langkah 5.0.2 (Cek Kesehatan Django & Data Eksisting)
+  Pemeriksaan manage.py check dan Daftar Data Akun/Tabel Eksisting
+==============================================================================
+
+PS D:\Nyoba> .\.venv\Scripts\python.exe manage.py check
+System check identified no issues (0 silenced).
+
+TrailGear_auth=# SELECT id, username, is_active, is_staff, is_superuser
+TrailGear_auth-# FROM accounts_user ORDER BY id;
+ id |   username    | is_active | is_staff | is_superuser 
+----+---------------+-----------+----------+--------------
+  1 | admin1        | t         | t        | f
+  2 | kasir1        | t         | f        | f
+  9 | Arthita19     | t         | f        | f
+ 10 | m8_attacker   | t         | f        | f
+ 11 | m8_victim     | t         | f        | f
+ 12 | m8_disabled   | f         | f        | f
+ 13 | abdulsomad234 | t         | f        | f
+(7 rows)
+
+TrailGear_auth=# SELECT 'accounts_securityevent' AS tabel, count(*) FROM accounts_securityevent
+TrailGear_auth-# UNION ALL SELECT 'catalog_product', count(*) FROM catalog_product
+TrailGear_auth-# UNION ALL SELECT 'catalog_inventory_log', count(*) FROM catalog_inventory_log
+TrailGear_auth-# UNION ALL SELECT 'rentals_rental_order', count(*) FROM rentals_rental_order;
+         tabel          | count 
+------------------------+-------
+ accounts_securityevent |     0
+ catalog_product        |   156
+ catalog_inventory_log  |   168
+ rentals_rental_order   |     2
+(4 rows)
+

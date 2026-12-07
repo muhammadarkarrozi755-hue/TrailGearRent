@@ -1,0 +1,47 @@
+==============================================================================
+  GAMBAR 8  |  Langkah 5.6 (Restart Service PostgreSQL 18 & Verifikasi Parameter Aktif)
+  Status Service postgresql-x64-18 & Parameter Hardening Aktif Pasca-Restart
+==============================================================================
+
+[PERINGATAN] Service postgresql-x64-18 BELUM di-restart sebagai Administrator!
+  Saat ini di memori: max_connections = '100', shared_preload_libraries = ''
+  Jalankan perintah berikut di PowerShell (Run as Administrator):
+      Restart-Service postgresql-x64-18
+  Lalu jalankan ulang untuk screenshot Gambar 8 & 11:
+      .\praktikum_modul10\demo_ss_modul10.ps1 -Gambar 8,11
+
+PS D:\Nyoba> Get-Service postgresql-x64-18 | Format-Table Status, Name, DisplayName -AutoSize
+ Status Name              DisplayName                             
+ ------ ----              -----------                             
+Running postgresql-x64-18 postgresql-x64-18 - PostgreSQL Server 18
+
+TrailGear_auth=# SHOW listen_addresses;
+ listen_addresses 
+------------------
+ localhost
+(1 row)
+
+TrailGear_auth=# SHOW port;
+ port 
+------
+ 5432
+(1 row)
+
+TrailGear_auth=# SHOW max_connections;
+ max_connections 
+-----------------
+ 100
+(1 row)
+
+TrailGear_auth=# SHOW shared_preload_libraries;
+ shared_preload_libraries 
+--------------------------
+ 
+(1 row)
+
+TrailGear_auth=# SHOW password_encryption;
+ password_encryption 
+---------------------
+ scram-sha-256
+(1 row)
+

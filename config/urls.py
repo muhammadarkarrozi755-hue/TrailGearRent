@@ -1,5 +1,6 @@
 """URL configuration untuk proyek TrailGear."""
 
+from django.conf import settings
 from django.contrib import admin
 from django.urls import include, path
 from django.views.generic import RedirectView
@@ -11,8 +12,13 @@ urlpatterns = [
     path("", include("accounts.urls")),
     path("", include("catalog.urls")),
     path("", include("rentals.urls")),
-    path("admin/", admin.site.urls),
 ]
+
+# Django Admin bawaan hanya aktif bila ENABLE_DJANGO_ADMIN=True (default: aktif di dev,
+# nonaktif di produksi agar /admin/ mengembalikan 404 polosan).
+if getattr(settings, "ENABLE_DJANGO_ADMIN", settings.DEBUG):
+    admin_path = getattr(settings, "DJANGO_ADMIN_URL", "admin/")
+    urlpatterns.append(path(admin_path, admin.site.urls))
 
 # Aset frontend yang direferensikan relatif oleh JavaScript lama
 # (assets/js/main.js memakai path "assets/img/...") akan diminta dari akar

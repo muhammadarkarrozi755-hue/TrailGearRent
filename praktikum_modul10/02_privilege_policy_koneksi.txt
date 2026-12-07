@@ -1,0 +1,35 @@
+﻿ALTER ROLE tg_user WITH NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT CONNECTION LIMIT 40 VALID UNTIL '2027-03-04 15:13:03+07';
+ALTER ROLE
+GRANT pg_read_all_settings TO tg_user WITH INHERIT TRUE;
+GRANT ROLE
+ALTER TABLE accounts_securityevent OWNER TO postgres;
+ALTER TABLE
+REVOKE ALL ON TABLE accounts_securityevent FROM tg_user, PUBLIC;
+REVOKE
+GRANT SELECT, INSERT ON TABLE accounts_securityevent TO tg_user;
+GRANT
+GRANT USAGE, SELECT ON SEQUENCE accounts_securityevent_id_seq TO tg_user;
+GRANT
+SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolconnlimit, rolvaliduntil
+FROM pg_roles WHERE rolname IN ('postgres', 'tg_user') ORDER BY rolname;
+ rolname  | rolsuper | rolcreaterole | rolcreatedb | rolconnlimit |     rolvaliduntil      
+----------+----------+---------------+-------------+--------------+------------------------
+ postgres | t        | t             | t           |           -1 | 
+ tg_user  | f        | f             | f           |           40 | 2027-03-04 15:13:03+07
+(2 rows)
+
+SELECT rolname, left(rolpassword, 14) AS hash_prefix
+FROM pg_authid WHERE rolname IN ('postgres', 'tg_user') ORDER BY rolname;
+ rolname  |  hash_prefix   
+----------+----------------
+ postgres | SCRAM-SHA-256$
+ tg_user  | SCRAM-SHA-256$
+(2 rows)
+
+SELECT pg_reload_conf();
+ pg_reload_conf 
+----------------
+ t
+(1 row)
+
+

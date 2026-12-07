@@ -1,0 +1,14 @@
+==============================================================================
+  GAMBAR 16  |  Pengujian Tambahan 7 (Screenshot Browser Dashboard Admin Security)
+  Verifikasi Integrasi UAR Role PostgreSQL (tg_user = Least Privilege) di Web TrailGear
+  Catatan : Gambar 16 diambil dari Browser (bukan terminal SQL)
+==============================================================================
+
+Langkah ambil Screenshot Gambar 16 di Browser:
+  1. Pastikan server lokal berjalan:
+       cd d:\Nyoba; .\.venv\Scripts\python.exe manage.py runserver 127.0.0.1:8000
+  2. Login di http://127.0.0.1:8000/login/ menggunakan akun admin eksisting (admin1).
+  3. Buka http://127.0.0.1:8000/dashboard/admin/security/
+  4. Gulir ke bagian 'User Access Review (UAR) — Role Database PostgreSQL (pg_roles)'
+     dan pastikan tg_user berstatus 'Sesuai Skema Least Privilege — MAINTAIN'.
+

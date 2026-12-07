@@ -1,0 +1,20 @@
+==============================================================================
+  GAMBAR 13  |  Pengujian Tambahan 4 (Penolakan Eskalasi Privilege pada tg_user)
+  Uji Login sebagai tg_user (Non-Superuser) Menolak CREATE DATABASE, CREATE ROLE, ALTER SUPERUSER
+  Catatan : Prompt 'TrailGear_auth=>' menandakan sesi terhubung sebagai non-superuser tg_user
+==============================================================================
+
+-- 1. Coba buat database liar -> HARUS DITOLAK
+TrailGear_auth=> CREATE DATABASE db_backdoor;
+ERROR:  permission denied to create database
+
+-- 2. Coba buat role backdoor superuser -> HARUS DITOLAK
+TrailGear_auth=> CREATE ROLE hacker_admin SUPERUSER LOGIN PASSWORD 'Hacker#123';
+ERROR:  permission denied to create role
+DETAIL:  Only roles with the CREATEROLE attribute may create roles.
+
+-- 3. Coba naikkan hak sendiri menjadi SUPERUSER -> HARUS DITOLAK
+TrailGear_auth=> ALTER ROLE tg_user WITH SUPERUSER;
+ERROR:  permission denied to alter role
+DETAIL:  Only roles with the SUPERUSER attribute may change the SUPERUSER attribute.
+

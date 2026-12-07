@@ -1,0 +1,25 @@
+==============================================================================
+  GAMBAR 14  |  Pengujian Tambahan 5 (Proteksi Append-Only Tabel accounts_securityevent)
+  tg_user Bisa Membaca (SELECT) tetapi Ditolak DELETE, UPDATE, dan DROP TABLE
+  Catatan : Prompt 'TrailGear_auth=>' menandakan sesi terhubung sebagai non-superuser tg_user
+==============================================================================
+
+-- 1. SELECT diperbolehkan untuk membaca log keamanan
+TrailGear_auth=> SELECT count(*) AS jumlah_event_saat_ini FROM accounts_securityevent;
+ jumlah_event_saat_ini 
+-----------------------
+                     0
+(1 row)
+
+-- 2. DELETE -> HARUS DITOLAK (append-only)
+TrailGear_auth=> DELETE FROM accounts_securityevent;
+ERROR:  permission denied for table accounts_securityevent
+
+-- 3. UPDATE -> HARUS DITOLAK (append-only)
+TrailGear_auth=> UPDATE accounts_securityevent SET ip_address = '0.0.0.0';
+ERROR:  permission denied for table accounts_securityevent
+
+-- 4. DROP TABLE -> HARUS DITOLAK (owner tabel adalah postgres)
+TrailGear_auth=> DROP TABLE accounts_securityevent;
+ERROR:  must be owner of table accounts_securityevent
+

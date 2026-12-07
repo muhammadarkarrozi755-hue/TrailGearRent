@@ -1,0 +1,58 @@
+﻿     rolname      | rolsuper | rolcreaterole | rolcreatedb | rolcanlogin | rolconnlimit | rolvaliduntil 
+------------------+----------+---------------+-------------+-------------+--------------+---------------
+ normal_user      | f        | f             | f           | t           |           -1 | 
+ postgres         | t        | t             | t           | t           |           -1 | 
+ role_auditor_db  | f        | f             | f           | f           |           -1 | 
+ role_customer_db | f        | f             | f           | f           |           -1 | 
+ role_kasir_db    | f        | f             | f           | f           |           -1 | 
+ secure_user      | f        | f             | f           | t           |           -1 | 
+ tg_user          | t        | f             | f           | t           |           -1 | 
+(7 rows)
+
+ listen_addresses 
+------------------
+ localhost
+(1 row)
+
+ port 
+------
+ 5432
+(1 row)
+
+ max_connections 
+-----------------
+ 100
+(1 row)
+
+ shared_preload_libraries 
+--------------------------
+ 
+(1 row)
+
+ password_encryption 
+---------------------
+ scram-sha-256
+(1 row)
+
+ ssl 
+-----
+ on
+(1 row)
+
+ line_number |   type    |   database    |   user_name   |  address  |  auth_method  
+-------------+-----------+---------------+---------------+-----------+---------------
+         117 | local     | {all}         | {all}         |           | trust
+         120 | hostssl   | {all}         | {secure_user} | 127.0.0.1 | scram-sha-256
+         121 | hostssl   | {all}         | {secure_user} | ::1       | scram-sha-256
+         122 | hostnossl | {all}         | {secure_user} | 127.0.0.1 | reject
+         123 | hostnossl | {all}         | {secure_user} | ::1       | reject
+         125 | host      | {all}         | {normal_user} | 127.0.0.1 | scram-sha-256
+         126 | host      | {all}         | {normal_user} | ::1       | scram-sha-256
+         129 | host      | {all}         | {all}         | 127.0.0.1 | trust
+         131 | host      | {all}         | {all}         | ::1       | trust
+         134 | local     | {replication} | {all}         |           | trust
+         135 | host      | {replication} | {all}         | 127.0.0.1 | trust
+         136 | host      | {replication} | {all}         | ::1       | trust
+(12 rows)
+
+

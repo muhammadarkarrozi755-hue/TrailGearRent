@@ -1,0 +1,50 @@
+==============================================================================
+  GAMBAR 3  |  Langkah 5.1 (Hapus User Tidak Diperlukan & Hardening Schema PUBLIC)
+  Penghapusan Role Sisa (normal_user, secure_user) & Pencabutan Hak PUBLIC
+  Catatan : REVOKE & DROP ROLE diambil dari riwayat eksekusi asli (04/12/2026 15:12:50 WIB)
+==============================================================================
+
+-- 1. Cabut izin database & hapus role sisa (rekaman asli: 01_langkah_5_1_eksekusi_awal.txt)
+TrailGear_auth=# REVOKE ALL ON DATABASE "TrailGear_auth" FROM normal_user, secure_user;
+REVOKE
+
+TrailGear_auth=# DROP ROLE IF EXISTS normal_user, secure_user;
+DROP ROLE
+
+-- 2. Alihkan kepemilikan database & schema public ke superuser postgres
+TrailGear_auth=# ALTER DATABASE "TrailGear_auth" OWNER TO postgres;
+ALTER DATABASE
+
+TrailGear_auth=# ALTER SCHEMA public OWNER TO postgres;
+ALTER SCHEMA
+
+-- 3. Cabut hak CREATE/ALL bebas dari PUBLIC & tg_user, beri hanya USAGE
+TrailGear_auth=# REVOKE ALL ON SCHEMA public FROM PUBLIC, tg_user;
+REVOKE
+
+TrailGear_auth=# GRANT USAGE ON SCHEMA public TO tg_user, role_auditor_db, role_customer_db, role_kasir_db;
+GRANT
+
+-- 4. Verifikasi role tersisa (5 role resmi) & hak akses schema public
+TrailGear_auth=# SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolcanlogin, rolconnlimit
+TrailGear_auth-# FROM pg_roles WHERE rolname NOT LIKE 'pg_%' ORDER BY rolname;
+     rolname      | rolsuper | rolcreaterole | rolcreatedb | rolcanlogin | rolconnlimit 
+------------------+----------+---------------+-------------+-------------+--------------
+ postgres         | t        | t             | t           | t           |           -1
+ role_auditor_db  | f        | f             | f           | f           |           -1
+ role_customer_db | f        | f             | f           | f           |           -1
+ role_kasir_db    | f        | f             | f           | f           |           -1
+ tg_user          | f        | f             | f           | t           |           40
+(5 rows)
+
+TrailGear_auth=# \dn+ public
+                             List of schemas
+  Name  |  Owner   |      Access privileges      |      Description       
+--------+----------+-----------------------------+------------------------
+ public | postgres | postgres=UC/postgres       +| standard public schema
+        |          | role_auditor_db=U/postgres +| 
+        |          | role_customer_db=U/postgres+| 
+        |          | role_kasir_db=U/postgres   +| 
+        |          | tg_user=U/postgres          | 
+(1 row)
+

@@ -1,7 +1,6 @@
 """Konstanta informasi pembayaran TrailGear Rent."""
 
-# Nomor WhatsApp resmi (format internasional tanpa "+").
-WHATSAPP_NUMBER = "6287812000155"
+from config.site_info import WHATSAPP_NUMBER
 
 # Tarif denda keterlambatan harian tetap (Rp 10.000 / hari).
 LATE_FEE_PER_DAY = 10_000
