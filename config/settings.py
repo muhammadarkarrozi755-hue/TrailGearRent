@@ -169,7 +169,14 @@ DATABASES = {
             # praktikum_modul7_ssl/03_capture_no_ssl.txt membuktikan trafiknya
             # bisa ditangkap. Nilai bisa dilonggarkan lewat DB_SSLMODE bila
             # memakai socket lokal (/var/run/postgresql) yang tidak butuh TLS.
-            "sslmode": os.environ.get("DB_SSLMODE", "require"),
+            #
+            # HARDENING (P0): default kini verify-full + CA internal TrailGear,
+            # bukan sekadar "require". "require" hanya mengenkripsi TANPA
+            # memverifikasi identitas server, sehingga MITM masih bisa menyadap.
+            "sslmode": os.environ.get("DB_SSLMODE", "verify-full"),
+            "sslrootcert": os.environ.get(
+                "DB_SSLROOTCERT", "/etc/ssl/trailgear/ca.crt"
+            ),
         },
     }
 }
