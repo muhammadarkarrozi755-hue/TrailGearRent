@@ -49,7 +49,29 @@ class PasswordExpiryMiddleware:
             return True
 
         # Django admin: hanya ganti password & logout yang diizinkan.
-        if path.startswith("/admin/password_change/") or path == "/admin/logout/":
+        # Prefix dibaca dari settings karena DJANGO_ADMIN_URL sekarang bisa
+        # diacak (temuan K2) — hardcode "/admin/" akan melewati middleware ini.
+        admin_prefix = getattr(settings, "DJANGO_ADMIN_URL", "admin/").lstrip("/")
+        if path.startswith(f"/{admin_prefix}password_change/") or path == f"/{admin_prefix}logout/":
             return True
 
         return False
+
+
+class PermissionsPolicyMiddleware:
+    """Pasang header Permissions-Policy pada setiap respons.
+
+    Django 6.1 belum punya setting bawaan untuk header ini. Tidak menimpa
+    header yang sudah diset view (mis. respons berkas dengan kebijakan
+    sendiri), sama seperti perilaku CSP middleware Django.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+        self.policy = getattr(settings, "PERMISSIONS_POLICY", "")
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        if self.policy and "Permissions-Policy" not in response:
+            response["Permissions-Policy"] = self.policy
+        return response

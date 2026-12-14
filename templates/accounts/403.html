@@ -1,35 +1,62 @@
-{% load static %}
 <!DOCTYPE html>
 <html lang="id">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Halaman Tidak Dapat Diakses — TrailGear Rent</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Urbanist:wght@100..900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{% static 'assets/css/style.css' %}">
-  <link rel="stylesheet" href="{% static 'assets/css/auth.css' %}">
-  <link rel="stylesheet" href="{% static 'css/account.css' %}">
+  <title>403 — Halaman Tidak Dapat Diakses</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: #f6f7f6;
+      color: #1f1f1f;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .err-box {
+      width: 100%;
+      max-width: 420px;
+      background: #ffffff;
+      border: 1px solid #e2e5e2;
+      border-radius: 14px;
+      padding: 32px 28px;
+      text-align: center;
+    }
+    .err-code {
+      display: inline-block;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: #4b5563;
+      background: #f0f2f0;
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    h1 { font-size: 22px; font-weight: 700; margin-bottom: 10px; }
+    p { font-size: 14px; line-height: 1.6; color: #525252; margin-bottom: 22px; }
+    a {
+      display: inline-block;
+      padding: 10px 20px;
+      border-radius: 999px;
+      background: #1f1f1f;
+      color: #ffffff;
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    a:hover { opacity: 0.9; }
+  </style>
 </head>
-<body id="top">
-  <main class="auth-main">
-    <div class="auth-card">
-      <span class="auth-pill">403</span>
-      <h1 class="auth-title">Halaman tidak dapat diakses</h1>
-
-      <div class="auth-msg show error" id="authMsg">
-        Maaf, halaman ini tidak tersedia untuk akun Anda. Silakan kembali ke beranda
-        atau hubungi admin jika menurut Anda ini sebuah kekeliruan.
-      </div>
-
-      <div class="form-group">
-        <a class="btn-auth" href="{% url 'home' %}">Kembali ke beranda</a>
-      </div>
-      <p class="auth-switch">
-        Butuh akses? <a href="{% url 'accounts:settings' %}">Lihat pengaturan akun</a> atau hubungi admin.
-      </p>
-    </div>
+<body>
+  <main class="err-box">
+    <span class="err-code">403</span>
+    <h1>Halaman tidak dapat diakses</h1>
+    <p>Maaf, halaman ini tidak tersedia untuk akun Anda.</p>
+    <a href="/">Kembali ke beranda</a>
   </main>
 </body>
 </html>

@@ -1,0 +1,18 @@
+REVOKE ALL ON DATABASE "TrailGear_auth" FROM normal_user, secure_user;
+REVOKE
+DROP ROLE IF EXISTS normal_user, secure_user;
+DROP ROLE
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE
+GRANT USAGE, CREATE ON SCHEMA public TO tg_user;
+GRANT
+SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolcanlogin, rolconnlimit
+FROM pg_roles WHERE rolname NOT LIKE 'pg_%' ORDER BY rolname;
+     rolname      | rolsuper | rolcreaterole | rolcreatedb | rolcanlogin | rolconnlimit 
+------------------+----------+---------------+-------------+-------------+--------------
+ postgres         | t        | t             | t           | t           |           -1
+ role_auditor_db  | f        | f             | f           | f           |           -1
+ role_customer_db | f        | f             | f           | f           |           -1
+ role_kasir_db    | f        | f             | f           | f           |           -1
+ tg_user          | t        | f             | f           | t           |           -1
+(5 rows)

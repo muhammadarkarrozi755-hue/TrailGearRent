@@ -1,0 +1,22 @@
+==============================================================================
+  GAMBAR 9  |  Pengujian 1 (Wajib Modul X #1 — Uji Akses Ditolak & Cek Port Loopback)
+  Penolakan Password Salah / Role Terhapus (secure_user) & Socket Loopback 5432
+==============================================================================
+
+# 1A-1. Uji login postgres memakai password salah (HARUS DITOLAK oleh scram-sha-256)
+PS D:\Nyoba> $env:PGPASSWORD="PasswordSalah123!"; & "D:\Apps\PostgreSQL18\bin\psql.exe" -h 127.0.0.1 -U postgres -d TrailGear_auth -w -c "SELECT 1;"
+psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  password authentication failed for user "postgres"
+connection to server at "127.0.0.1", port 5432 failed: FATAL:  password authentication failed for user "postgres"
+
+# 1A-2. Uji login memakai role lama yang sudah dihapus: secure_user (HARUS DITOLAK)
+PS D:\Nyoba> $env:PGPASSWORD="apa_saja"; & "D:\Apps\PostgreSQL18\bin\psql.exe" -h 127.0.0.1 -U secure_user -d TrailGear_auth -w -c "SELECT 1;"
+psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  pg_hba.conf rejects connection for host "127.0.0.1", user "secure_user", database "TrailGear_auth", SSL encryption
+connection to server at "127.0.0.1", port 5432 failed: FATAL:  pg_hba.conf rejects connection for host "127.0.0.1", user "secure_user", database "TrailGear_auth", no encryption
+
+# 1B. Verifikasi port 5432 hanya listen di loopback lokal (127.0.0.1 & ::1)
+PS D:\Nyoba> Get-NetTCPConnection -LocalPort 5432 -State Listen | Format-Table LocalAddress, LocalPort, State, OwningProcess -AutoSize
+LocalAddress LocalPort  State OwningProcess
+------------ ---------  ----- -------------
+::1               5432 Listen          8904
+127.0.0.1         5432 Listen          8904
+

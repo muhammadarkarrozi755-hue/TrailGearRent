@@ -757,6 +757,17 @@ input[type="password"]::-ms-clear {
   transition: background .2s;
 }
 .auth-login-meta:hover .auth-login-hint { background: rgba(112, 244, 109, .25); }
+.auth-wa-hint {
+  color: #15803d;
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.auth-wa-hint:hover {
+  color: #14532d;
+  text-decoration: underline;
+}
 
 /* Panel password requirements disesuaikan tema */
 .pw-feedback-box {

@@ -1,0 +1,36 @@
+==============================================================================
+  GAMBAR 4  |  Langkah 5.2.1 (Least Privilege tg_user & Append-Only Audit Log)
+  Penurunan Hak tg_user (NOSUPERUSER) & Penguncian accounts_securityevent
+==============================================================================
+
+-- 1. Cabut hak SUPERUSER dari akun aplikasi tg_user
+TrailGear_auth=# ALTER ROLE tg_user WITH NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+ALTER ROLE
+
+-- 2. Izinkan tg_user membaca parameter audit (SHOW log_*) untuk Dashboard Security
+TrailGear_auth=# GRANT pg_read_all_settings TO tg_user WITH INHERIT TRUE;
+NOTICE:  role "tg_user" has already been granted membership in role "pg_read_all_settings" by role "postgres"
+GRANT ROLE
+
+-- 3. Kunci tabel accounts_securityevent menjadi Append-Only (SELECT & INSERT saja)
+TrailGear_auth=# ALTER TABLE accounts_securityevent OWNER TO postgres;
+ALTER TABLE
+
+TrailGear_auth=# REVOKE ALL ON TABLE accounts_securityevent FROM tg_user, PUBLIC;
+REVOKE
+
+TrailGear_auth=# GRANT SELECT, INSERT ON TABLE accounts_securityevent TO tg_user;
+GRANT
+
+TrailGear_auth=# GRANT USAGE, SELECT ON SEQUENCE accounts_securityevent_id_seq TO tg_user;
+GRANT
+
+-- 4. Verifikasi hak akses postgres & tg_user saat ini
+TrailGear_auth=# SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolcanlogin
+TrailGear_auth-# FROM pg_roles WHERE rolname IN ('postgres', 'tg_user') ORDER BY rolname;
+ rolname  | rolsuper | rolcreaterole | rolcreatedb | rolcanlogin 
+----------+----------+---------------+-------------+-------------
+ postgres | t        | t             | t           | t
+ tg_user  | f        | f             | f           | t
+(2 rows)
+

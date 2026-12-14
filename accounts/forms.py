@@ -60,7 +60,7 @@ class RegistrationForm(forms.ModelForm):
         if self.instance.pk:
             qs = qs.exclude(pk=self.instance.pk)
         if qs.exists():
-            raise ValidationError("Username sudah digunakan.")
+            raise ValidationError("Data registrasi tidak dapat digunakan.")
         return username
 
     def clean_email(self):
@@ -71,7 +71,7 @@ class RegistrationForm(forms.ModelForm):
         if self.instance.pk:
             qs = qs.exclude(pk=self.instance.pk)
         if qs.exists():
-            raise ValidationError("Email sudah terdaftar.")
+            raise ValidationError("Data registrasi tidak dapat digunakan.")
         return email
 
     def clean_phone_number(self):

@@ -1,0 +1,28 @@
+==============================================================================
+  GAMBAR 10  |  Pengujian 2 (Wajib Modul X #2 — Verifikasi Akhir Role & pg_hba_file_rules)
+  Daftar 5 Role Resmi Tersisa pada pg_roles dan Aturan Aktif pg_hba_file_rules
+==============================================================================
+
+TrailGear_auth=# SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolcanlogin, rolconnlimit, rolvaliduntil
+TrailGear_auth-# FROM pg_roles WHERE rolname NOT LIKE 'pg_%' ORDER BY rolname;
+     rolname      | rolsuper | rolcreaterole | rolcreatedb | rolcanlogin | rolconnlimit |     rolvaliduntil      
+------------------+----------+---------------+-------------+-------------+--------------+------------------------
+ postgres         | t        | t             | t           | t           |           -1 | 
+ role_auditor_db  | f        | f             | f           | f           |           -1 | 
+ role_customer_db | f        | f             | f           | f           |           -1 | 
+ role_kasir_db    | f        | f             | f           | f           |           -1 | 
+ tg_user          | f        | f             | f           | t           |           40 | 2027-03-04 17:24:54+07
+(5 rows)
+
+TrailGear_auth=# SELECT line_number, type, database, user_name, address, auth_method
+TrailGear_auth-# FROM pg_hba_file_rules;
+ line_number | type |     database     | user_name  |  address  |  auth_method  
+-------------+------+------------------+------------+-----------+---------------
+           5 | host | {all}            | {postgres} | 127.0.0.1 | scram-sha-256
+           6 | host | {all}            | {postgres} | ::1       | scram-sha-256
+           7 | host | {TrailGear_auth} | {tg_user}  | 127.0.0.1 | scram-sha-256
+           8 | host | {TrailGear_auth} | {tg_user}  | ::1       | scram-sha-256
+          11 | host | {all}            | {all}      | 0.0.0.0   | reject
+          12 | host | {all}            | {all}      | ::        | reject
+(6 rows)
+

@@ -1,0 +1,42 @@
+﻿-- Uji 4: Penolakan Eskalasi Privilege tg_user
+CREATE DATABASE db_backdoor;
+CREATE ROLE hacker_admin SUPERUSER LOGIN PASSWORD 'Hacker#123';
+psql.exe : psql:C:/Users/khair/AppData/Local/Temp/tg_u456_v2.sql:2: ERROR:  permission denied to create database
+At line:68 char:10
++ $u456 = (& $psql -w -h 127.0.0.1 -U tg_user -d TrailGear_auth -X -a - ...
++          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (psql:C:/Users/k...create database:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+psql:C:/Users/khair/AppData/Local/Temp/tg_u456_v2.sql:3: ERROR:  permission denied to create role
+DETAIL:  Only roles with the CREATEROLE attribute may create roles.
+ALTER ROLE tg_user WITH SUPERUSER;
+psql:C:/Users/khair/AppData/Local/Temp/tg_u456_v2.sql:4: ERROR:  permission denied to alter role
+DETAIL:  Only roles with the SUPERUSER attribute may change the SUPERUSER attribute.
+-- Uji 5: Proteksi Append-Only Tabel accounts_securityevent (DELETE, UPDATE, DROP semuanya DITOLAK)
+SELECT count(*) AS jumlah_event_saat_ini FROM accounts_securityevent;
+ jumlah_event_saat_ini 
+-----------------------
+                     0
+(1 row)
+
+DELETE FROM accounts_securityevent;
+psql:C:/Users/khair/AppData/Local/Temp/tg_u456_v2.sql:8: ERROR:  permission denied for table accounts_securityevent
+UPDATE accounts_securityevent SET ip_address = '0.0.0.0';
+psql:C:/Users/khair/AppData/Local/Temp/tg_u456_v2.sql:9: ERROR:  permission denied for table accounts_securityevent
+DROP TABLE accounts_securityevent;
+psql:C:/Users/khair/AppData/Local/Temp/tg_u456_v2.sql:10: ERROR:  must be owner of table accounts_securityevent
+-- Uji 6: Enkripsi TLS Lokal & Kuota Koneksi Role
+SELECT inet_client_addr(), ssl, version, cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid();
+ inet_client_addr | ssl | version |         cipher         
+------------------+-----+---------+------------------------
+ 127.0.0.1        | t   | TLSv1.3 | TLS_AES_256_GCM_SHA384
+(1 row)
+
+SELECT rolname, rolconnlimit FROM pg_roles WHERE rolname = 'tg_user';
+ rolname | rolconnlimit 
+---------+--------------
+ tg_user |           40
+(1 row)
+
+

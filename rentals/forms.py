@@ -1,5 +1,6 @@
 """Form Modul Keranjang & Pemesanan Sewa."""
 
+import hashlib
 import re
 from datetime import date
 
@@ -159,6 +160,27 @@ class PaymentProofUploadForm(forms.ModelForm):
         if uploaded is None or uploaded is False:
             return uploaded
         validate_payment_proof(uploaded)
+
+        # Sidik jari isi berkas: satu struk tidak boleh dipakai untuk dua
+        # pesanan berbeda (reuse bukti transfer). Hash disimpan pada instance
+        # agar view bisa menyimpannya tanpa membaca ulang berkas.
+        digest = hashlib.sha256()
+        for chunk in uploaded.chunks():
+            digest.update(chunk)
+        uploaded.seek(0)
+        hexdigest = digest.hexdigest()
+
+        duplicate = (
+            RentalOrder.objects.filter(payment_proof_sha256=hexdigest)
+            .exclude(pk=self.instance.pk)
+            .exists()
+        )
+        if duplicate:
+            raise forms.ValidationError(
+                "Bukti pembayaran ini sudah pernah diunggah pada pesanan lain."
+            )
+
+        self._payment_proof_sha256 = hexdigest
         return uploaded
 
     def clean(self):

@@ -1,0 +1,14 @@
+==============================================================================
+  GAMBAR 12  |  Pengujian 3B (Wajib Modul X #3 — Screenshot Browser Halaman /register/)
+  Penolakan Password Lemah oleh 8 Validator Django di Web TrailGear
+  Catatan : Gambar 12 diambil dari Browser (bukan terminal SQL)
+==============================================================================
+
+Langkah ambil Screenshot Gambar 12 di Browser:
+  1. Jalankan server lokal di terminal terpisah:
+       cd d:\Nyoba; .\.venv\Scripts\python.exe manage.py runserver 127.0.0.1:8000
+  2. Buka browser ke: http://127.0.0.1:8000/register/
+  3. Ketik password lemah (contoh: password123) pada kolom password.
+  4. Screenshot checklist 'Persyaratan Password' yang menolak (tanpa perlu submit
+     pembuatan akun baru agar tabel accounts_user tetap bersih).
+

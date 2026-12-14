@@ -19,7 +19,18 @@ from django.db.models import Q
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, render
 
+from config.site_info import build_whatsapp_url
+
 from .models import Category, Product
+from .pages import INFO_PAGE_GROUPS, INFO_PAGES
+
+_SAFE_MEDIA_PRODUCT_RE = re.compile(r"^[a-f0-9]{32}\.(jpg|jpeg|png|webp)$")
+_PRODUCT_MIME = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
 
 _SAFE_MEDIA_PRODUCT_RE = re.compile(r"^[a-f0-9]{32}\.(jpg|jpeg|png|webp)$")
 _PRODUCT_MIME = {
@@ -173,6 +184,11 @@ def product_detail(request, slug):
         .order_by("-is_featured", "name")[:4]
     )
 
+    product_wa_text = (
+        f"Halo Admin TrailGear Rent, saya ingin bertanya tentang sewa alat "
+        f"\"{product.name}\" ({product.formatted_price}/hari). Apakah tersedia?"
+    )
+
     context = {
         "product": product,
         "schedule": schedule,
@@ -182,8 +198,32 @@ def product_detail(request, slug):
         "estimated_total": estimated_total,
         "estimated_total_fmt": "Rp " + f"{estimated_total:,}".replace(",", "."),
         "related_products": related_products,
+        "product_wa_link": build_whatsapp_url(product_wa_text),
     }
     return render(request, "catalog/product_detail.html", context)
+
+
+def info_page(request, page_key: str):
+    """Render halaman Informasi, Tentang TrailGear, dan Layanan Bantuan."""
+    page = INFO_PAGES.get(page_key)
+    if not page:
+        raise Http404("Halaman informasi tidak ditemukan.")
+
+    sidebar_groups = [
+        {
+            "label": group["label"],
+            "items": [INFO_PAGES[k] for k in group["keys"]],
+        }
+        for group in INFO_PAGE_GROUPS
+    ]
+    return render(
+        request,
+        "pages/info_page.html",
+        {
+            "page": page,
+            "sidebar_groups": sidebar_groups,
+        },
+    )
 
 
 def product_media_file(request, filename: str):

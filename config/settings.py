@@ -7,9 +7,12 @@ Semua nilai sensitif dibaca dari backend/.env:
   DJANGO_SECRET_KEY, DB_PASSWORD, dst. Tidak ada secret di file ini.
 """
 
+import ipaddress
 import os
+import sys
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -30,6 +33,28 @@ def env_int(name, default):
         return default
 
 
+def env_csv(name, default=""):
+    """Baca variabel berisi daftar dipisah koma, buang entri kosong."""
+    return [x.strip() for x in os.environ.get(name, default).split(",") if x.strip()]
+
+
+# ---------------------------------------------------------------------------
+# Profil runtime (temuan K1 & K6)
+# ---------------------------------------------------------------------------
+# Satu saklar eksplisit: DJANGO_ENV. Bila bernilai "production", SELURUH
+# setelan transport dipaksa aman dan nilai .env yang lebih longgar DITOLAK
+# dengan ImproperlyConfigured — bukan diabaikan diam-diam. Dengan begitu
+# salah set .env saat deploy tidak bisa lagi menurunkan keamanan tanpa
+# terlihat: aplikasi berhenti dengan pesan yang menyebut variabelnya.
+DJANGO_ENV = os.environ.get("DJANGO_ENV", "development").strip().lower()
+IS_PRODUCTION = DJANGO_ENV in {"production", "prod"}
+IS_DEVELOPMENT = not IS_PRODUCTION
+
+# True saat `manage.py test`. Runner Django SELALU memaksa DEBUG=False,
+# sehingga tanpa penanda ini /admin/ tidak akan ter-mount di suite test.
+TESTING = "test" in sys.argv
+
+
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
 
@@ -39,13 +64,29 @@ if not SECRET_KEY:
     )
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = env_bool("DJANGO_DEBUG", True)
+DEBUG = env_bool("DJANGO_DEBUG", False)  # default aman; dev set DJANGO_DEBUG=True
 
-ALLOWED_HOSTS = [
-    h.strip()
-    for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost").split(",")
-    if h.strip()
-]
+ALLOWED_HOSTS = env_csv("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost")
+
+# Temuan K1: profil produksi TIDAK memberi jalan untuk DEBUG=True. Nilai
+# .env diabaikan (bukan sekadar diperingatkan) karena halaman error DEBUG
+# membocorkan settings, traceback, dan query SQL.
+if IS_PRODUCTION and DEBUG:
+    DEBUG = False
+
+# Temuan K1 (lapis kedua): dengan DEBUG=True, Django menyajikan halaman error
+# lengkap. Itu hanya boleh untuk loopback. Host lain -> berhenti, kecuali
+# operator menyatakan eksplisit bahwa ini memang dev (DJANGO_DEV_ALLOW_DEBUG_HOSTS).
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver", "0.0.0.0"}
+if DEBUG and not env_bool("DJANGO_DEV_ALLOW_DEBUG_HOSTS", False):
+    _public_hosts = [h for h in ALLOWED_HOSTS if h not in _LOOPBACK_HOSTS]
+    if _public_hosts:
+        raise ImproperlyConfigured(
+            "DEBUG=True tidak boleh dipakai dengan DJANGO_ALLOWED_HOSTS non-loopback "
+            f"({', '.join(_public_hosts)}). Set DJANGO_DEBUG=False, atau set "
+            "DJANGO_ENV=development dan DJANGO_DEV_ALLOW_DEBUG_HOSTS=True bila ini "
+            "memang mesin development."
+        )
 
 
 # Application definition
@@ -67,6 +108,9 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    # CSP native Django 6.1 — menghasilkan header Content-Security-Policy
+    # (atau Report-Only selama rollout) untuk setiap respons HTML.
+    'django.middleware.csp.ContentSecurityPolicyMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -75,6 +119,7 @@ MIDDLEWARE = [
     # Password expired -> paksa ganti password (adaptasi MySQL PASSWORD EXPIRE)
     'accounts.middleware.PasswordExpiryMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'accounts.middleware.PermissionsPolicyMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -111,7 +156,7 @@ WSGI_APPLICATION = 'config.wsgi.application'
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
-        "NAME": os.environ.get("DB_NAME", "TrailGear_auth"),
+        "NAME": os.environ.get("DB_NAME", "tg_vm"),
         "USER": os.environ.get("DB_USER", "tg_user"),
         "PASSWORD": os.environ.get("DB_PASSWORD", ""),
         "HOST": os.environ.get("DB_HOST", "127.0.0.1"),
@@ -119,6 +164,19 @@ DATABASES = {
         "CONN_MAX_AGE": 60,
         "OPTIONS": {
             "connect_timeout": 10,
+            # Wajib TLS untuk koneksi aplikasi -> database. Tanpa ini kredensial
+            # tg_user dan seluruh data (NIK, bukti bayar) lewat plaintext;
+            # praktikum_modul7_ssl/03_capture_no_ssl.txt membuktikan trafiknya
+            # bisa ditangkap. Nilai bisa dilonggarkan lewat DB_SSLMODE bila
+            # memakai socket lokal (/var/run/postgresql) yang tidak butuh TLS.
+            #
+            # HARDENING (P0): default kini verify-full + CA internal TrailGear,
+            # bukan sekadar "require". "require" hanya mengenkripsi TANPA
+            # memverifikasi identitas server, sehingga MITM masih bisa menyadap.
+            "sslmode": os.environ.get("DB_SSLMODE", "verify-full"),
+            "sslrootcert": os.environ.get(
+                "DB_SSLROOTCERT", "/etc/ssl/trailgear/ca.crt"
+            ),
         },
     }
 }
@@ -134,12 +192,36 @@ AUTH_USER_MODEL = "accounts.User"
 # sebagai cadangan (pengecekan permission / verifikasi hash).
 AUTHENTICATION_BACKENDS = [
     "accounts.backends.EmailOrUsernameBackend",
-    "django.contrib.auth.backends.ModelBackend",
+    # ModelBackend bawaan tidak mengenal locked_until. Subclass ini menutup
+    # celah lockout untuk jalur mana pun yang memanggil authenticate() langsung
+    # (tanpa lewat view), sehingga akun sah tidak bisa dikunci orang lain
+    # sekaligus tetap aman terhadap bypass.
+    "accounts.backends.LockingModelBackend",
 ]
 
 LOGIN_URL = "/login/"
 LOGIN_REDIRECT_URL = "/"
 LOGOUT_REDIRECT_URL = "/login/"
+
+
+# Django admin (temuan K2)
+# ---------------------------------------------------------------------------
+# Sebelumnya: `if getattr(settings, "ENABLE_DJANGO_ADMIN", settings.DEBUG)`
+# di config/urls.py — artinya /admin/ otomatis hidup mengikuti DEBUG dan
+# selalu di path "admin/" yang bisa ditebak. Sekarang:
+#   * default MUNCUL hanya untuk test dan development lokal;
+#   * di produksi harus di-opt-in eksplisit;
+#   * bila di-opt-in di produksi, path default "admin/" DITOLAK.
+ENABLE_DJANGO_ADMIN = env_bool(
+    "DJANGO_ENABLE_DJANGO_ADMIN", TESTING or (IS_DEVELOPMENT and DEBUG)
+)
+
+_django_admin_url = os.environ.get("DJANGO_ADMIN_URL", "admin/").strip().strip("/")
+if not _django_admin_url:
+    raise ImproperlyConfigured(
+        "DJANGO_ADMIN_URL tidak boleh kosong. Pakai path acak, mis. 'panel-7f3a91/'."
+    )
+DJANGO_ADMIN_URL = f"{_django_admin_url}/"
 
 
 # Password validation
@@ -196,37 +278,125 @@ SESSION_COOKIE_AGE = env_int("DJANGO_SESSION_COOKIE_AGE", 60 * 60 * 12)  # 12 ja
 SESSION_EXPIRE_AT_BROWSER_CLOSE = False
 SESSION_SAVE_EVERY_REQUEST = False
 # Secure=True hanya saat HTTPS. Di localhost (HTTP) tetap False agar dev jalan.
-SESSION_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", False)
+# Temuan K6: di profil produksi nilai-nilai ini DIPAKSA, bukan dibaca dari
+# .env. Cookie tanpa Secure + tanpa redirect membuat pencurian sesi lewat
+# jaringan (atau lewat satu request HTTP biasa) tetap mungkin walau sisa
+# aplikasi sudah aman.
+_SECURE_COOKIES = True if IS_PRODUCTION else env_bool("DJANGO_SECURE_COOKIES", False)
+SESSION_COOKIE_SECURE = _SECURE_COOKIES
 
 CSRF_COOKIE_HTTPONLY = True
 CSRF_COOKIE_SAMESITE = "Lax"
-CSRF_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", False)
-CSRF_TRUSTED_ORIGINS = [
-    o.strip()
-    for o in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",")
-    if o.strip()
-]
+CSRF_COOKIE_SECURE = _SECURE_COOKIES
+CSRF_TRUSTED_ORIGINS = env_csv("DJANGO_CSRF_TRUSTED_ORIGINS")
 
 # Header keamanan umum
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_REFERRER_POLICY = "same-origin"
 X_FRAME_OPTIONS = "DENY"
-# Redirect HTTP->HTTPS dimatikan untuk development; aktifkan di produksi.
-SECURE_SSL_REDIRECT = env_bool("DJANGO_SECURE_SSL_REDIRECT", False)
-SECURE_HSTS_SECONDS = env_int("DJANGO_SECURE_HSTS_SECONDS", 0)
+# Redirect HTTP->HTTPS dimatikan untuk development; dipaksa aktif di produksi.
+SECURE_SSL_REDIRECT = True if IS_PRODUCTION else env_bool("DJANGO_SECURE_SSL_REDIRECT", False)
+# HSTS minimal 1 tahun di produksi (syarat preload list). Nilai lebih kecil
+# dari itu di .env tidak dipakai — HSTS pendek hampir tidak berguna karena
+# hanya melindungi jendela singkat setelah kunjungan pertama.
+SECURE_HSTS_SECONDS = (
+    max(env_int("DJANGO_SECURE_HSTS_SECONDS", 0), 31536000)
+    if IS_PRODUCTION
+    else env_int("DJANGO_SECURE_HSTS_SECONDS", 0)
+)
 SECURE_HSTS_INCLUDE_SUBDOMAINS = SECURE_HSTS_SECONDS > 0
-SECURE_HSTS_PRELOAD = False
+SECURE_HSTS_PRELOAD = (
+    True if IS_PRODUCTION else env_bool("DJANGO_SECURE_HSTS_PRELOAD", False)
+)
+
+# Reverse proxy tepercaya (nginx/Caddy di depan app).
+# Tanpa ini request.is_secure() selalu False saat TLS diterminasi proxy,
+# sehingga SECURE_SSL_REDIRECT & cookie Secure tidak pernah aktif walau
+# variabel env sudah di-set. Header HANYA dibaca bila
+# DJANGO_BEHIND_PROXY=True, supaya klien yang mengirim X-Forwarded-Proto
+# sendiri (tanpa proxy) tidak bisa memaksa skema HTTPS palsu.
+if env_bool("DJANGO_BEHIND_PROXY", False):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+
+def _parse_trusted_proxies(entries):
+    """Ubah daftar IP/CIDR menjadi objek ip_network (temuan T4).
+
+    Sengaja GAGAL KERAS bila entri tidak valid: allowlist proxy yang salah
+    ketik akan berarti X-Forwarded-For tidak pernah dipercaya (rate limit
+    jadi per-IP-proxy) atau — lebih buruk — dipercaya dari sembarang host.
+    Lebih baik aplikasi menolak start.
+    """
+    networks = []
+    for entry in entries:
+        try:
+            networks.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError as exc:
+            raise ImproperlyConfigured(
+                f"DJANGO_TRUSTED_PROXY_IPS berisi entri tidak valid: {entry!r} ({exc})"
+            ) from exc
+    return tuple(networks)
+
+
+# Hanya request yang datang dari salah satu jaringan ini yang boleh memakai
+# X-Forwarded-For / X-Real-IP untuk menentukan IP klien. Kosong = tidak ada
+# proxy tepercaya (perilaku konservatif: pakai REMOTE_ADDR apa adanya).
+TRUSTED_PROXY_IPS = _parse_trusted_proxies(env_csv("DJANGO_TRUSTED_PROXY_IPS"))
+
+# Content-Security-Policy (Django 6.1 native).
+# Report-Only dulu: melanggar tidak memblokir apa pun, hanya melapor ke
+# console browser. Setelah pelanggaran bersih di produksi, pindahkan nilai
+# ke SECURE_CSP dan kosongkan REPORT_ONLY.
+# 'unsafe-inline' dibutuhkan karena template memakai <script> inline;
+# 'unsafe-eval' sengaja TIDAK diizinkan.
+_CSP_DIRECTIVES = {
+    "default-src": ["'self'"],
+    "script-src": ["'self'", "'unsafe-inline'"],
+    "style-src": ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+    "font-src": ["'self'", "https://fonts.gstatic.com"],
+    "img-src": ["'self'", "data:", "blob:"],
+    "connect-src": ["'self'"],
+    "form-action": ["'self'"],
+    "frame-ancestors": ["'none'"],
+    "base-uri": ["'self'"],
+    "object-src": ["'none'"],
+}
+SECURE_CSP_REPORT_ONLY = _CSP_DIRECTIVES
+
+# Browser feature policy: tutup API yang tidak dipakai aplikasi.
+# Django belum punya setting bawaan untuk header ini, jadi dipasang lewat
+# accounts.middleware.PermissionsPolicyMiddleware.
+PERMISSIONS_POLICY = (
+    "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=()"
+)
 
 
 # Cache (dipakai rate limiting). Bukan LocMem supaya counter bertahan
 # melewati restart runserver.
+#
+# PERINGATAN PRODUKSI: FileBasedCache bersifat lokal-per-proses. Dengan N
+# worker gunicorn, tiap worker menghitung sendiri sehingga batas rate limit
+# efektif menjadi N x lipat. Untuk produksi set DJANGO_CACHE_URL=redis://...
+# (butuh paket "django-redis" atau "redis") agar counter dibagi lintas proses.
 
 CACHE_DIR = BASE_DIR / ".cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+# Cache backend untuk rate limit.
+#
+# DatabaseCache (bawaan Django) dipakai, BUKAN FileBasedCache, karena
+# FileBasedCache bersifat lokal-per-proses: dengan N worker gunicorn tiap worker
+# menghitung sendiri sehingga batas rate limit efektif menjadi N x lipat.
+# DatabaseCache menyimpan counter di tabel bersama, jadi seluruh worker berbagi
+# angka yang sama. Tidak ada paket tambahan — cukup `manage.py createcachetable`.
+#
+# Untuk skala lebih besar, set DJANGO_CACHE_URL=redis://... (butuh paket redis,
+# di luar batasan "tanpa pihak ketiga" saat ini).
+CACHE_TABLE = os.environ.get("DJANGO_CACHE_TABLE", "trailgear_cache_table")
 CACHES = {
     "default": {
-        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
-        "LOCATION": str(CACHE_DIR),
+        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+        "LOCATION": CACHE_TABLE,
         "TIMEOUT": 300,
         "OPTIONS": {"MAX_ENTRIES": 5000},
     }
@@ -333,11 +503,111 @@ MEDIA_ROOT = BASE_DIR / "media"
 FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 DATA_UPLOAD_MAX_MEMORY_SIZE = 6 * 1024 * 1024
 
+# Batas JUMLAH, bukan hanya ukuran. Default Django (1000 field / 100 file)
+# terlalu longgar: form multipart berisi banyak berkas tetap bisa menekan memori
+# dan disk sebelum validator bisnis sempat berjalan. Aplikasi ini hanya pernah
+# memerlukan satu berkas per form (bukti pembayaran).
+DATA_UPLOAD_MAX_NUMBER_FILES = env_int("DJANGO_MAX_NUMBER_FILES", 5)
+DATA_UPLOAD_MAX_NUMBER_FIELDS = env_int("DJANGO_MAX_NUMBER_FIELDS", 200)
 
-# Email (belum dipakai: registrasi tanpa verifikasi email)
 
-MAILERS = {
-    'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
-    },
-}
+# Email.
+# Default: console backend (dev) — email dicetak ke stdout.
+# Produksi WAJIB set DJANGO_EMAIL_BACKEND=smtp + kredensial SMTP, kalau tidak
+# `manage.py check --deploy` gagal dengan mail.E001 dan email tidak terkirim.
+_EMAIL_BACKEND = os.environ.get("DJANGO_EMAIL_BACKEND", "").strip()
+
+if _EMAIL_BACKEND.lower() == "smtp":
+    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+    EMAIL_HOST = os.environ.get("DJANGO_EMAIL_HOST", "")
+    EMAIL_PORT = env_int("DJANGO_EMAIL_PORT", 587)
+    EMAIL_HOST_USER = os.environ.get("DJANGO_EMAIL_HOST_USER", "")
+    EMAIL_HOST_PASSWORD = os.environ.get("DJANGO_EMAIL_HOST_PASSWORD", "")
+    EMAIL_USE_TLS = env_bool("DJANGO_EMAIL_USE_TLS", True)
+    EMAIL_USE_SSL = env_bool("DJANGO_EMAIL_USE_SSL", False)
+    DEFAULT_FROM_EMAIL = os.environ.get(
+        "DJANGO_DEFAULT_FROM_EMAIL", "TrailGear Rent <noreply@trailgear.local>"
+    )
+else:
+    EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+    DEFAULT_FROM_EMAIL = "noreply@trailgear.local"
+
+
+# ---------------------------------------------------------------------------
+# Validasi profil produksi (temuan K1, K2, K6)
+# ---------------------------------------------------------------------------
+# Dikumpulkan lalu dilaporkan SEKALIGUS, supaya operator memperbaiki semua
+# dalam satu putaran, bukan satu per satu tiap kali aplikasi gagal start.
+def _validate_production():
+    errors = []
+
+    # 1) SECRET_KEY: panjang + bukan placeholder. Kunci pendek/placeholder
+    #    membuat session & CSRF token bisa dihitung ulang penyerang.
+    _placeholder_markers = ("ganti", "changeme", "secret-key", "django-insecure", "xxx")
+    if len(SECRET_KEY) < 50:
+        errors.append(
+            f"DJANGO_SECRET_KEY terlalu pendek ({len(SECRET_KEY)} karakter, minimal 50)."
+        )
+    if any(m in SECRET_KEY.lower() for m in _placeholder_markers):
+        errors.append("DJANGO_SECRET_KEY masih berisi nilai contoh/placeholder.")
+
+    # 2) ALLOWED_HOSTS: wajib eksplisit, tanpa wildcard.
+    if not ALLOWED_HOSTS:
+        errors.append("DJANGO_ALLOWED_HOSTS kosong.")
+    if "*" in ALLOWED_HOSTS:
+        errors.append("DJANGO_ALLOWED_HOSTS tidak boleh berisi '*'. Sebutkan domainnya.")
+
+    # 3) CSRF origin harus HTTPS; origin http:// membatalkan proteksi CSRF
+    #    pada permintaan lintas-origin dari jaringan yang disadap.
+    for origin in CSRF_TRUSTED_ORIGINS:
+        if not origin.lower().startswith("https://"):
+            errors.append(f"DJANGO_CSRF_TRUSTED_ORIGINS wajib https:// (ditemukan {origin!r}).")
+
+    # 4) TLS ke database: "disable/allow/prefer" mengirim kredensial DB dan
+    #    PII dalam plaintext (dibuktikan praktikum_modul7_ssl/03_capture_no_ssl.txt).
+    if str(DATABASES["default"]["OPTIONS"].get("sslmode", "")).lower() in {
+        "disable",
+        "allow",
+        "prefer",
+    }:
+        errors.append("DB_SSLMODE minimal 'require' di produksi.")
+
+    # 5) Salah satu dari dua topologi TLS harus dinyatakan eksplisit, kalau
+    #    tidak SECURE_SSL_REDIRECT akan berputar tanpa henti (loop) atau
+    #    request.is_secure() selalu False sehingga cookie Secure tidak terkirim.
+    if not env_bool("DJANGO_BEHIND_PROXY", False) and not env_bool("DJANGO_TLS_DIRECT", False):
+        errors.append(
+            "Set DJANGO_BEHIND_PROXY=True (TLS diterminasi nginx/LB) atau "
+            "DJANGO_TLS_DIRECT=True (gunicorn melayani TLS langsung)."
+        )
+    if env_bool("DJANGO_BEHIND_PROXY", False) and not globals().get("SECURE_PROXY_SSL_HEADER"):
+        errors.append("DJANGO_BEHIND_PROXY=True tetapi SECURE_PROXY_SSL_HEADER tidak terpasang.")
+
+    if env_bool("DJANGO_BEHIND_PROXY", False) and not TRUSTED_PROXY_IPS:
+        errors.append(
+            "DJANGO_TRUSTED_PROXY_IPS kosong padahal di belakang proxy: semua klien "
+            "akan terlihat sebagai IP proxy, sehingga rate limit jadi global."
+        )
+
+    # 6) Admin: boleh hidup, tapi tidak di path default.
+    if ENABLE_DJANGO_ADMIN and DJANGO_ADMIN_URL == "admin/":
+        errors.append(
+            "Django admin aktif di path default 'admin/'. Set DJANGO_ADMIN_URL ke path acak."
+        )
+
+    # 7) Email: console backend mencetak tautan/token ke stdout (bukan kotak surat).
+    if EMAIL_BACKEND.endswith("console.EmailBackend"):
+        errors.append(
+            "DJANGO_EMAIL_BACKEND belum di-set ke smtp; email (termasuk tautan reset) "
+            "hanya dicetak ke stdout."
+        )
+
+    if errors:
+        raise ImproperlyConfigured(
+            "Konfigurasi produksi belum aman — perbaiki sebelum menjalankan:\n  - "
+            + "\n  - ".join(errors)
+        )
+
+
+if IS_PRODUCTION:
+    _validate_production()

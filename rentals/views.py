@@ -60,6 +60,25 @@ def _cart_count(request) -> int:
     return sum(item.quantity for item in cart.items.all())
 
 
+def _mask_id_number(value) -> str:
+    """Masking NIK untuk respons JSON (temuan M7): 3201234567890001 -> 3201****0001.
+
+    Nilai penuh tetap tersimpan di DB dan tetap tampil di halaman detail
+    yang sudah terotorisasi; yang disamarkan hanya respon lookup supaya
+    enumerasi prefix tidak lagi menyeret PII utuh ke permukaan.
+    """
+    s = str(value or "")
+    return s if len(s) < 8 else f"{s[:4]}{'*' * (len(s) - 8)}{s[-4:]}"
+
+
+def _mask_phone(value) -> str:
+    """Masking telepon: 081234567890 -> 0812****7890."""
+    s = str(value or "").strip()
+    if len(s) < 9:
+        return s
+    return f"{s[:4]}{'*' * (len(s) - 8)}{s[-4:]}"
+
+
 def _parse_date(raw):
     raw = (raw or "").strip()
     if not raw:
@@ -73,10 +92,11 @@ def _parse_date(raw):
 # ---------------------------------------------------------------------------
 # Keranjang
 # ---------------------------------------------------------------------------
+@require_POST  # mutasi state hanya POST — GET tidak dilindungi CSRF (temuan)
 def add_to_cart(request, slug):
     """Tambah produk ke keranjang.
 
-    Menerima POST (form detail produk) maupun GET (quick add dari katalog).
+    Hanya POST (form detail produk & quick-add via fetch sudah POST).
     Parameter: tgl (YYYY-MM-DD), durasi (hari), qty (unit).
     Mengembalikan JSON bila diminta AJAX, selain itu redirect.
     """
@@ -85,7 +105,7 @@ def add_to_cart(request, slug):
         slug=slug,
         is_active=True,
     )
-    source = request.POST if request.method == "POST" else request.GET
+    source = request.POST
     product_url = reverse("catalog:product_detail", kwargs={"slug": product.slug})
 
     start_date = _parse_date(source.get("tgl"))
@@ -346,6 +366,22 @@ def order_detail(request, order_code):
         )
         raise PermissionDenied("Anda tidak berhak melihat pesanan ini.")
 
+    # Audit akses PII: halaman ini menampilkan NIK & telepon UTUH.
+    # Sebelumnya hanya staff_order_lookup yang mencatat PII_REVEALED,
+    # sehingga staf bisa membuka NIK penuh lewat halaman detail tanpa jejak.
+    if is_staff_viewer and order.user_id != request.user.pk:
+        log_event(
+            request,
+            SecurityEvent.PII_REVEALED,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description=(
+                f"order={order.order_code} "
+                f"nik={_mask_id_number(order.id_card_number)} "
+                f"phone={_mask_phone(order.phone_number)} jalur=order_detail"
+            ),
+        )
+
     return render(
         request,
         "rentals/order_detail.html",
@@ -412,11 +448,13 @@ def upload_payment_proof(request, order_code):
 
     order = form.save(commit=False)
     order.payment_proof_uploaded_at = timezone.now()
+    order.payment_proof_sha256 = getattr(form, "_payment_proof_sha256", "") or order.payment_proof_sha256
     order.save(
         update_fields=[
             "payment_method",
             "payment_proof",
             "payment_proof_uploaded_at",
+            "payment_proof_sha256",
             "updated_at",
         ]
     )
@@ -485,6 +523,12 @@ def payment_proof_file(request, order_code):
         filename=f"bukti-{order.order_code}{ext}",
     )
     response["X-Content-Type-Options"] = "nosniff"
+    # Temuan H5: respons ini awalnya TIDAK mengirim Cache-Control sama sekali,
+    # sehingga browser/proxy bebas menyimpan bukti transfer (nama penyewa,
+    # nominal, rekening) dan tetap membukanya dari cache setelah berkas
+    # diganti lewat unggah ulang atau setelah sesi berakhir.
+    response["Cache-Control"] = "private, no-store, max-age=0"
+    response["Pragma"] = "no-cache"
     return response
 
 
@@ -589,12 +633,10 @@ def staff_order_lookup(request):
     order = base_qs.filter(order_code__iexact=candidate_code).first()
     if order is None and re.fullmatch(r"\d{16}", raw_q):
         order = base_qs.filter(id_card_number=raw_q).order_by("-created_at").first()
-    if order is None:
-        order = (
-            base_qs.filter(order_code__icontains=raw_q)
-            .order_by("-created_at")
-            .first()
-        )
+    # Fallback `order_code__icontains` DIHAPUS (temuan M7): awalan parsial
+    # seperti "TG-" cukup untuk menarik order terbaru beserta NIK 16 digit dan
+    # telepon dalam JSON — tanpa rate limit, tanpa audit baca. Kode booking
+    # kini harus utuh (atau dipetakan dari URL QR) atau NIK 16 digit.
 
     if order is None:
         if _wants_json(request):
@@ -610,14 +652,31 @@ def staff_order_lookup(request):
         )
         return redirect(_safe_next(request, reverse("accounts:cashier_dashboard")))
 
+    # Audit akses PII oleh staf (temuan M7): setiap kecocokan lookup
+    # tercatat dengan NIK/telepon TERMASKING — nilai penuh tidak pernah masuk
+    # ke tabel SecurityEvent maupun logs/security.log.
+    log_event(
+        request,
+        SecurityEvent.PII_REVEALED,
+        SecurityEvent.STATUS_SUCCESS,
+        user=request.user,
+        description=(
+            f"order={order.order_code} nik={_mask_id_number(order.id_card_number)} "
+            f"phone={_mask_phone(order.phone_number)} jalur=staff_order_lookup"
+        ),
+    )
+
     if _wants_json(request):
         return JsonResponse(
             {
                 "ok": True,
                 "order_code": order.order_code,
                 "full_name": order.full_name,
-                "id_card_number": order.id_card_number,
-                "phone_number": order.phone_number,
+                # PII dimasking (temuan M7). Nilai penuh hanya ada di halaman
+                # detail terotorisasi, dan sejak patch audit PII jalur
+                # order_detail / return_inspection juga mencatat PII_REVEALED.
+                "id_card_number": _mask_id_number(order.id_card_number),
+                "phone_number": _mask_phone(order.phone_number),
                 "status": order.status,
                 "status_display": order.get_status_display(),
                 "badge_class": order.badge_class,
@@ -717,6 +776,22 @@ def return_inspection(request, order_code):
             "Berjalan (Diambil).",
         )
         return redirect("rentals:staff_order_list")
+
+    # Audit akses PII: halaman ini menampilkan NIK & telepon UTUH.
+    # Dicatat pada GET maupun POST karena form pemeriksaan sudah memuat NIK
+    # di halaman — bukan hanya saat submit.
+    if order.user_id != request.user.pk:
+        log_event(
+            request,
+            SecurityEvent.PII_REVEALED,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description=(
+                f"order={order.order_code} "
+                f"nik={_mask_id_number(order.id_card_number)} "
+                f"phone={_mask_phone(order.phone_number)} jalur=return_inspection"
+            ),
+        )
 
     form = ReturnInspectionForm(
         request.POST or None,

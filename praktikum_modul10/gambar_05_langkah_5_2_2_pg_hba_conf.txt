@@ -1,0 +1,30 @@
+==============================================================================
+  GAMBAR 5  |  Langkah 5.2.2 (Hardening pg_hba.conf: trust -> scram-sha-256 & reject)
+  Verifikasi Backup pg_hba.conf.bak, Isi pg_hba.conf Baru, & Reload Konfigurasi
+==============================================================================
+
+PS D:\Nyoba> Get-Item "D:\Apps\PostgreSQL18\data\pg_hba.conf.bak" | Format-Table Name, Length, LastWriteTime -AutoSize
+Name            Length LastWriteTime      
+----            ------ -------------      
+pg_hba.conf.bak   6516 21/11/2026 08.13.52
+
+PS D:\Nyoba> Get-Content "D:\Apps\PostgreSQL18\data\pg_hba.conf"
+# TrailGear Hardened pg_hba.conf (Windows Lokal - Modul X)
+# TYPE  DATABASE        USER            ADDRESS                 METHOD
+
+# Hanya izinkan akses lokal terautentikasi SCRAM-SHA-256 (menolak trust tanpa password)
+host    all             postgres        127.0.0.1/32            scram-sha-256
+host    all             postgres        ::1/128                 scram-sha-256
+host    TrailGear_auth  tg_user         127.0.0.1/32            scram-sha-256
+host    TrailGear_auth  tg_user         ::1/128                 scram-sha-256
+
+# Nonaktifkan akses remote secara eksplisit dari seluruh jaringan luar (Default Deny)
+host    all             all             0.0.0.0/0               reject
+host    all             all             ::/0                    reject
+
+TrailGear_auth=# SELECT pg_reload_conf();
+ pg_reload_conf 
+----------------
+ t
+(1 row)
+
