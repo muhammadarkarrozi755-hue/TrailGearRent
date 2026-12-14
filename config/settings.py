@@ -7,9 +7,12 @@ Semua nilai sensitif dibaca dari backend/.env:
   DJANGO_SECRET_KEY, DB_PASSWORD, dst. Tidak ada secret di file ini.
 """
 
+import ipaddress
 import os
+import sys
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -30,6 +33,28 @@ def env_int(name, default):
         return default
 
 
+def env_csv(name, default=""):
+    """Baca variabel berisi daftar dipisah koma, buang entri kosong."""
+    return [x.strip() for x in os.environ.get(name, default).split(",") if x.strip()]
+
+
+# ---------------------------------------------------------------------------
+# Profil runtime (temuan K1 & K6)
+# ---------------------------------------------------------------------------
+# Satu saklar eksplisit: DJANGO_ENV. Bila bernilai "production", SELURUH
+# setelan transport dipaksa aman dan nilai .env yang lebih longgar DITOLAK
+# dengan ImproperlyConfigured — bukan diabaikan diam-diam. Dengan begitu
+# salah set .env saat deploy tidak bisa lagi menurunkan keamanan tanpa
+# terlihat: aplikasi berhenti dengan pesan yang menyebut variabelnya.
+DJANGO_ENV = os.environ.get("DJANGO_ENV", "development").strip().lower()
+IS_PRODUCTION = DJANGO_ENV in {"production", "prod"}
+IS_DEVELOPMENT = not IS_PRODUCTION
+
+# True saat `manage.py test`. Runner Django SELALU memaksa DEBUG=False,
+# sehingga tanpa penanda ini /admin/ tidak akan ter-mount di suite test.
+TESTING = "test" in sys.argv
+
+
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
 
@@ -41,11 +66,27 @@ if not SECRET_KEY:
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env_bool("DJANGO_DEBUG", False)  # default aman; dev set DJANGO_DEBUG=True
 
-ALLOWED_HOSTS = [
-    h.strip()
-    for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost").split(",")
-    if h.strip()
-]
+ALLOWED_HOSTS = env_csv("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost")
+
+# Temuan K1: profil produksi TIDAK memberi jalan untuk DEBUG=True. Nilai
+# .env diabaikan (bukan sekadar diperingatkan) karena halaman error DEBUG
+# membocorkan settings, traceback, dan query SQL.
+if IS_PRODUCTION and DEBUG:
+    DEBUG = False
+
+# Temuan K1 (lapis kedua): dengan DEBUG=True, Django menyajikan halaman error
+# lengkap. Itu hanya boleh untuk loopback. Host lain -> berhenti, kecuali
+# operator menyatakan eksplisit bahwa ini memang dev (DJANGO_DEV_ALLOW_DEBUG_HOSTS).
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver", "0.0.0.0"}
+if DEBUG and not env_bool("DJANGO_DEV_ALLOW_DEBUG_HOSTS", False):
+    _public_hosts = [h for h in ALLOWED_HOSTS if h not in _LOOPBACK_HOSTS]
+    if _public_hosts:
+        raise ImproperlyConfigured(
+            "DEBUG=True tidak boleh dipakai dengan DJANGO_ALLOWED_HOSTS non-loopback "
+            f"({', '.join(_public_hosts)}). Set DJANGO_DEBUG=False, atau set "
+            "DJANGO_ENV=development dan DJANGO_DEV_ALLOW_DEBUG_HOSTS=True bila ini "
+            "memang mesin development."
+        )
 
 
 # Application definition
@@ -115,7 +156,7 @@ WSGI_APPLICATION = 'config.wsgi.application'
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
-        "NAME": os.environ.get("DB_NAME", "TrailGear_auth"),
+        "NAME": os.environ.get("DB_NAME", "tg_vm"),
         "USER": os.environ.get("DB_USER", "tg_user"),
         "PASSWORD": os.environ.get("DB_PASSWORD", ""),
         "HOST": os.environ.get("DB_HOST", "127.0.0.1"),
@@ -210,26 +251,36 @@ SESSION_COOKIE_AGE = env_int("DJANGO_SESSION_COOKIE_AGE", 60 * 60 * 12)  # 12 ja
 SESSION_EXPIRE_AT_BROWSER_CLOSE = False
 SESSION_SAVE_EVERY_REQUEST = False
 # Secure=True hanya saat HTTPS. Di localhost (HTTP) tetap False agar dev jalan.
-SESSION_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", False)
+# Temuan K6: di profil produksi nilai-nilai ini DIPAKSA, bukan dibaca dari
+# .env. Cookie tanpa Secure + tanpa redirect membuat pencurian sesi lewat
+# jaringan (atau lewat satu request HTTP biasa) tetap mungkin walau sisa
+# aplikasi sudah aman.
+_SECURE_COOKIES = True if IS_PRODUCTION else env_bool("DJANGO_SECURE_COOKIES", False)
+SESSION_COOKIE_SECURE = _SECURE_COOKIES
 
 CSRF_COOKIE_HTTPONLY = True
 CSRF_COOKIE_SAMESITE = "Lax"
-CSRF_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", False)
-CSRF_TRUSTED_ORIGINS = [
-    o.strip()
-    for o in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",")
-    if o.strip()
-]
+CSRF_COOKIE_SECURE = _SECURE_COOKIES
+CSRF_TRUSTED_ORIGINS = env_csv("DJANGO_CSRF_TRUSTED_ORIGINS")
 
 # Header keamanan umum
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_REFERRER_POLICY = "same-origin"
 X_FRAME_OPTIONS = "DENY"
-# Redirect HTTP->HTTPS dimatikan untuk development; aktifkan di produksi.
-SECURE_SSL_REDIRECT = env_bool("DJANGO_SECURE_SSL_REDIRECT", False)
-SECURE_HSTS_SECONDS = env_int("DJANGO_SECURE_HSTS_SECONDS", 0)
+# Redirect HTTP->HTTPS dimatikan untuk development; dipaksa aktif di produksi.
+SECURE_SSL_REDIRECT = True if IS_PRODUCTION else env_bool("DJANGO_SECURE_SSL_REDIRECT", False)
+# HSTS minimal 1 tahun di produksi (syarat preload list). Nilai lebih kecil
+# dari itu di .env tidak dipakai — HSTS pendek hampir tidak berguna karena
+# hanya melindungi jendela singkat setelah kunjungan pertama.
+SECURE_HSTS_SECONDS = (
+    max(env_int("DJANGO_SECURE_HSTS_SECONDS", 0), 31536000)
+    if IS_PRODUCTION
+    else env_int("DJANGO_SECURE_HSTS_SECONDS", 0)
+)
 SECURE_HSTS_INCLUDE_SUBDOMAINS = SECURE_HSTS_SECONDS > 0
-SECURE_HSTS_PRELOAD = False
+SECURE_HSTS_PRELOAD = (
+    True if IS_PRODUCTION else env_bool("DJANGO_SECURE_HSTS_PRELOAD", False)
+)
 
 # Reverse proxy tepercaya (nginx/Caddy di depan app).
 # Tanpa ini request.is_secure() selalu False saat TLS diterminasi proxy,
