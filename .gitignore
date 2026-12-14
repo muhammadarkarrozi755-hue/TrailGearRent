@@ -8,6 +8,21 @@ env/
 .env.*
 !.env.example
 
+# Backup database — berisi PII pelanggan (NIK, telepon, referensi bukti bayar).
+# Tidak boleh pernah ikut repo: `git add -A` dulu akan menyeret semuanya.
+*.dump
+*.sql
+*.sql.gz
+*.dump.bak
+*.backup
+backups/
+
+# Tool/laporan audit ofensif: lokal saja
+sniff_pg.py
+trailgear-verifikasi/
+praktikum_modul*/
+sesi-hermes.txt
+
 # Python
 __pycache__/
 *.py[cod]
