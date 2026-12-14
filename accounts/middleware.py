@@ -49,7 +49,10 @@ class PasswordExpiryMiddleware:
             return True
 
         # Django admin: hanya ganti password & logout yang diizinkan.
-        if path.startswith("/admin/password_change/") or path == "/admin/logout/":
+        # Prefix dibaca dari settings karena DJANGO_ADMIN_URL sekarang bisa
+        # diacak (temuan K2) — hardcode "/admin/" akan melewati middleware ini.
+        admin_prefix = getattr(settings, "DJANGO_ADMIN_URL", "admin/").lstrip("/")
+        if path.startswith(f"/{admin_prefix}password_change/") or path == f"/{admin_prefix}logout/":
             return True
 
         return False

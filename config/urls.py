@@ -14,11 +14,11 @@ urlpatterns = [
     path("", include("rentals.urls")),
 ]
 
-# Django Admin bawaan hanya aktif bila ENABLE_DJANGO_ADMIN=True (default: aktif di dev,
-# nonaktif di produksi agar /admin/ mengembalikan 404 polosan).
-if getattr(settings, "ENABLE_DJANGO_ADMIN", settings.DEBUG):
-    admin_path = getattr(settings, "DJANGO_ADMIN_URL", "admin/")
-    urlpatterns.append(path(admin_path, admin.site.urls))
+# Django admin hanya aktif bila ENABLE_DJANGO_ADMIN=True. Nilainya default
+# False di produksi (lihat config/settings.py, temuan K2) dan path-nya dibaca
+# dari DJANGO_ADMIN_URL sehingga tidak lagi selalu "admin/" yang mudah ditebak.
+if getattr(settings, "ENABLE_DJANGO_ADMIN", False):
+    urlpatterns.append(path(settings.DJANGO_ADMIN_URL, admin.site.urls))
 
 # Aset frontend yang direferensikan relatif oleh JavaScript lama
 # (assets/js/main.js memakai path "assets/img/...") akan diminta dari akar

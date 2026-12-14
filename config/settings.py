@@ -197,6 +197,26 @@ LOGIN_REDIRECT_URL = "/"
 LOGOUT_REDIRECT_URL = "/login/"
 
 
+# Django admin (temuan K2)
+# ---------------------------------------------------------------------------
+# Sebelumnya: `if getattr(settings, "ENABLE_DJANGO_ADMIN", settings.DEBUG)`
+# di config/urls.py — artinya /admin/ otomatis hidup mengikuti DEBUG dan
+# selalu di path "admin/" yang bisa ditebak. Sekarang:
+#   * default MUNCUL hanya untuk test dan development lokal;
+#   * di produksi harus di-opt-in eksplisit;
+#   * bila di-opt-in di produksi, path default "admin/" DITOLAK.
+ENABLE_DJANGO_ADMIN = env_bool(
+    "DJANGO_ENABLE_DJANGO_ADMIN", TESTING or (IS_DEVELOPMENT and DEBUG)
+)
+
+_django_admin_url = os.environ.get("DJANGO_ADMIN_URL", "admin/").strip().strip("/")
+if not _django_admin_url:
+    raise ImproperlyConfigured(
+        "DJANGO_ADMIN_URL tidak boleh kosong. Pakai path acak, mis. 'panel-7f3a91/'."
+    )
+DJANGO_ADMIN_URL = f"{_django_admin_url}/"
+
+
 # Password validation
 # https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
 #
