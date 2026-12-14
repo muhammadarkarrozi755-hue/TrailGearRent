@@ -311,6 +311,31 @@ SECURE_HSTS_PRELOAD = (
 if env_bool("DJANGO_BEHIND_PROXY", False):
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
+
+def _parse_trusted_proxies(entries):
+    """Ubah daftar IP/CIDR menjadi objek ip_network (temuan T4).
+
+    Sengaja GAGAL KERAS bila entri tidak valid: allowlist proxy yang salah
+    ketik akan berarti X-Forwarded-For tidak pernah dipercaya (rate limit
+    jadi per-IP-proxy) atau — lebih buruk — dipercaya dari sembarang host.
+    Lebih baik aplikasi menolak start.
+    """
+    networks = []
+    for entry in entries:
+        try:
+            networks.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError as exc:
+            raise ImproperlyConfigured(
+                f"DJANGO_TRUSTED_PROXY_IPS berisi entri tidak valid: {entry!r} ({exc})"
+            ) from exc
+    return tuple(networks)
+
+
+# Hanya request yang datang dari salah satu jaringan ini yang boleh memakai
+# X-Forwarded-For / X-Real-IP untuk menentukan IP klien. Kosong = tidak ada
+# proxy tepercaya (perilaku konservatif: pakai REMOTE_ADDR apa adanya).
+TRUSTED_PROXY_IPS = _parse_trusted_proxies(env_csv("DJANGO_TRUSTED_PROXY_IPS"))
+
 # Content-Security-Policy (Django 6.1 native).
 # Report-Only dulu: melanggar tidak memblokir apa pun, hanya melapor ke
 # console browser. Setelah pelanggaran bersih di produksi, pindahkan nilai
@@ -499,3 +524,83 @@ if _EMAIL_BACKEND.lower() == "smtp":
 else:
     EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
     DEFAULT_FROM_EMAIL = "noreply@trailgear.local"
+
+
+# ---------------------------------------------------------------------------
+# Validasi profil produksi (temuan K1, K2, K6)
+# ---------------------------------------------------------------------------
+# Dikumpulkan lalu dilaporkan SEKALIGUS, supaya operator memperbaiki semua
+# dalam satu putaran, bukan satu per satu tiap kali aplikasi gagal start.
+def _validate_production():
+    errors = []
+
+    # 1) SECRET_KEY: panjang + bukan placeholder. Kunci pendek/placeholder
+    #    membuat session & CSRF token bisa dihitung ulang penyerang.
+    _placeholder_markers = ("ganti", "changeme", "secret-key", "django-insecure", "xxx")
+    if len(SECRET_KEY) < 50:
+        errors.append(
+            f"DJANGO_SECRET_KEY terlalu pendek ({len(SECRET_KEY)} karakter, minimal 50)."
+        )
+    if any(m in SECRET_KEY.lower() for m in _placeholder_markers):
+        errors.append("DJANGO_SECRET_KEY masih berisi nilai contoh/placeholder.")
+
+    # 2) ALLOWED_HOSTS: wajib eksplisit, tanpa wildcard.
+    if not ALLOWED_HOSTS:
+        errors.append("DJANGO_ALLOWED_HOSTS kosong.")
+    if "*" in ALLOWED_HOSTS:
+        errors.append("DJANGO_ALLOWED_HOSTS tidak boleh berisi '*'. Sebutkan domainnya.")
+
+    # 3) CSRF origin harus HTTPS; origin http:// membatalkan proteksi CSRF
+    #    pada permintaan lintas-origin dari jaringan yang disadap.
+    for origin in CSRF_TRUSTED_ORIGINS:
+        if not origin.lower().startswith("https://"):
+            errors.append(f"DJANGO_CSRF_TRUSTED_ORIGINS wajib https:// (ditemukan {origin!r}).")
+
+    # 4) TLS ke database: "disable/allow/prefer" mengirim kredensial DB dan
+    #    PII dalam plaintext (dibuktikan praktikum_modul7_ssl/03_capture_no_ssl.txt).
+    if str(DATABASES["default"]["OPTIONS"].get("sslmode", "")).lower() in {
+        "disable",
+        "allow",
+        "prefer",
+    }:
+        errors.append("DB_SSLMODE minimal 'require' di produksi.")
+
+    # 5) Salah satu dari dua topologi TLS harus dinyatakan eksplisit, kalau
+    #    tidak SECURE_SSL_REDIRECT akan berputar tanpa henti (loop) atau
+    #    request.is_secure() selalu False sehingga cookie Secure tidak terkirim.
+    if not env_bool("DJANGO_BEHIND_PROXY", False) and not env_bool("DJANGO_TLS_DIRECT", False):
+        errors.append(
+            "Set DJANGO_BEHIND_PROXY=True (TLS diterminasi nginx/LB) atau "
+            "DJANGO_TLS_DIRECT=True (gunicorn melayani TLS langsung)."
+        )
+    if env_bool("DJANGO_BEHIND_PROXY", False) and not globals().get("SECURE_PROXY_SSL_HEADER"):
+        errors.append("DJANGO_BEHIND_PROXY=True tetapi SECURE_PROXY_SSL_HEADER tidak terpasang.")
+
+    if env_bool("DJANGO_BEHIND_PROXY", False) and not TRUSTED_PROXY_IPS:
+        errors.append(
+            "DJANGO_TRUSTED_PROXY_IPS kosong padahal di belakang proxy: semua klien "
+            "akan terlihat sebagai IP proxy, sehingga rate limit jadi global."
+        )
+
+    # 6) Admin: boleh hidup, tapi tidak di path default.
+    if ENABLE_DJANGO_ADMIN and DJANGO_ADMIN_URL == "admin/":
+        errors.append(
+            "Django admin aktif di path default 'admin/'. Set DJANGO_ADMIN_URL ke path acak."
+        )
+
+    # 7) Email: console backend mencetak tautan/token ke stdout (bukan kotak surat).
+    if EMAIL_BACKEND.endswith("console.EmailBackend"):
+        errors.append(
+            "DJANGO_EMAIL_BACKEND belum di-set ke smtp; email (termasuk tautan reset) "
+            "hanya dicetak ke stdout."
+        )
+
+    if errors:
+        raise ImproperlyConfigured(
+            "Konfigurasi produksi belum aman — perbaiki sebelum menjalankan:\n  - "
+            + "\n  - ".join(errors)
+        )
+
+
+if IS_PRODUCTION:
+    _validate_production()

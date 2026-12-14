@@ -13,6 +13,7 @@ pada FileBasedCache yang lokal-per-proses. Lihat catatan di settings.py.
 """
 
 import hashlib
+import ipaddress
 import time
 
 from django.conf import settings
@@ -20,14 +21,75 @@ from django.core.cache import cache
 from django.db import connection, transaction
 
 
-def client_ip(request):
-    """Ambil IP klien.
+def _parse_ip(value):
+    """``ip_address`` yang tidak pernah melempar — None bila tidak valid."""
+    if not value:
+        return None
+    try:
+        return ipaddress.ip_address(str(value).strip())
+    except ValueError:
+        return None
 
-    Sengaja hanya memakai REMOTE_ADDR: header X-Forwarded-For mudah dipalsukan
-    dan akan membuat rate limit bisa dilewati. Jika nanti deploy di belakang
-    reverse proxy tepercaya, aktifkan pembacaan XFF secara eksplisit.
+
+def _trusted_networks():
+    """Jaringan proxy tepercaya dari settings (sudah divalidasi saat startup)."""
+    return getattr(settings, "TRUSTED_PROXY_IPS", ()) or ()
+
+
+def _in_networks(ip_obj, networks):
+    for net in networks:
+        if ip_obj.version != net.version:
+            continue
+        if ip_obj in net:
+            return True
+    return False
+
+
+def client_ip(request):
+    """Ambil IP klien, dengan allowlist proxy tepercaya (temuan T3 & T4).
+
+    Masalah sebelumnya: hanya ``REMOTE_ADDR`` dipakai. Di belakang nginx/LB
+    SEMUA request datang dari 127.0.0.1, sehingga rate limit per-IP menjadi
+    rate limit global — satu penyerang bisa menghabiskan jatah 5 percobaan
+    login untuk seluruh pengguna (DoS terkunci), dan jejak IP di SecurityEvent
+    tidak berguna.
+
+    Sekarang ``X-Forwarded-For`` HANYA dibaca bila koneksi datang dari
+    jaringan di ``settings.TRUSTED_PROXY_IPS``. Dari header itu diambil hop
+    paling KANAN yang bukan proxy: entri di kiri mudah dipalsukan klien,
+    sedangkan proxy kita menambahkan IP asli di kanan.
+
+    Tanpa proxy tepercaya (default), perilakunya sama seperti dulu:
+    ``REMOTE_ADDR`` apa adanya.
     """
-    return request.META.get("REMOTE_ADDR") or "0.0.0.0"
+    remote = _parse_ip(request.META.get("REMOTE_ADDR"))
+    if remote is None:
+        return "0.0.0.0"
+
+    networks = _trusted_networks()
+    if not networks or not _in_networks(remote, networks):
+        return str(remote)
+
+    chain = [
+        hop.strip()
+        for hop in (request.META.get("HTTP_X_FORWARDED_FOR") or "").split(",")
+        if hop.strip()
+    ]
+    for hop in reversed(chain):
+        parsed = _parse_ip(hop)
+        if parsed is None:
+            # Entri rusak: jangan menebak, jangan percaya sisa rantai.
+            break
+        if _in_networks(parsed, networks):
+            continue
+        return str(parsed)
+
+    # X-Forwarded-For kosong atau seluruh hop adalah proxy kita sendiri.
+    real_ip = _parse_ip(request.META.get("HTTP_X_REAL_IP"))
+    if real_ip is not None:
+        return str(real_ip)
+
+    return str(remote)
 
 
 def identity_hash(identifier):
