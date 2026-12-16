@@ -93,4 +93,17 @@ class SecurityEventAdmin(admin.ModelAdmin):
         return False
 
     def has_delete_permission(self, request, obj=None):
-        return request.user.is_superuser
+        # Append-only, TANPA pengecualian superuser.
+        #
+        # Sebelumnya superuser boleh menghapus SecurityEvent — padahal superuser
+        # adalah akun yang paling mungkin disalahgunakan, dan justru dialah yang
+        # perlu diawasi. Satu-satunya pihak yang berkepentingan menghapus baris
+        # audit adalah pihak yang ingin menghilangkan jejak (ADMIN_SECURITY_OVERRIDE,
+        # PII_REVEALED). Retensi/arsip dilakukan di level DB oleh operator,
+        # bukan lewat UI.
+        return False
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        actions.pop("delete_selected", None)
+        return actions

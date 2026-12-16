@@ -290,6 +290,35 @@ def reset_ip(ip, identifiers=()):
             cache.delete(login_keys(ip, ident)[1])
 
 
+def pii_hit(user_id, bucket, limit, window):
+    """Catat satu akses ke endpoint yang memuat PII. True bila masih diizinkan.
+
+    Dipakai untuk endpoint yang menampilkan / mengeluarkan NIK, telepon, atau
+    bukti transfer dari BANYAK pelanggan (lookup kasir, detail pesanan, berkas
+    bukti bayar, pemeriksaan pengembalian). Tanpa pembatas, satu akun staf
+    yang bocor bisa mengenumerasi NIK 16 digit — ruang tebaknya kecil karena
+    NIK memuat kode wilayah dan tanggal lahir.
+
+    Pembatas dikunci per USER, bukan per IP: staf berbagi satu kantor/NAT,
+    sehingga batas per-IP menghukum rekan kerja yang sah sementara penyerang
+    cukup berpindah IP untuk melenggang.
+    """
+    if not user_id:
+        # Anonim tidak punya kuota PII; otorisasi view yang menanganinya.
+        return True
+    key = f"rl:g{generation()}:pii:{bucket}:u{user_id}"
+    return hit(key, window) <= limit
+
+
+def pii_status(user_id, bucket, limit, window):
+    """Sisa kuota akses PII untuk satu user (dipakai laporan/dashboard)."""
+    if not user_id:
+        return {"used": 0, "limit": limit, "remaining": limit}
+    key = f"rl:g{generation()}:pii:{bucket}:u{user_id}"
+    used = count(key, window)
+    return {"used": used, "limit": limit, "remaining": max(0, limit - used)}
+
+
 def reset_all():
     """Bersihkan seluruh counter rate-limit TANPA menyentuh cache lain.
 

@@ -12,6 +12,7 @@ from django.contrib.auth import (
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Count, Q, Sum
+from django.http import HttpResponse
 from django.shortcuts import redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
@@ -305,6 +306,46 @@ def _csv_safe(value) -> str:
     if text and text[0] in ("=", "+", "-", "@", "\t"):
         return "'" + text
     return text
+
+
+def _pii_throttled_response():
+    """429 untuk ekspor data. Teks polos, tanpa template berisi data."""
+    response = HttpResponse(
+        "Terlalu banyak ekspor data dalam waktu singkat. Coba lagi nanti.",
+        status=429,
+        content_type="text/plain; charset=utf-8",
+    )
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+def _pii_export_allowed(request) -> bool:
+    """Batas ekspor CSV per akun admin/kasir.
+
+    Ekspor adalah satu-satunya operasi yang mengeluarkan PII BANYAK pelanggan
+    dalam satu request; menekan tombol "export" berulang kali sudah cukup
+    untuk mengunduh seluruh basis pelanggan. Kuotanya kecil (default 10/jam).
+    """
+    if ratelimit.pii_hit(
+        request.user.pk,
+        "pii_export",
+        settings.RATE_LIMIT_PII_EXPORT_ATTEMPTS,
+        settings.RATE_LIMIT_PII_EXPORT_WINDOW,
+    ):
+        return True
+
+    log_event(
+        request,
+        SecurityEvent.PII_RATE_LIMITED,
+        SecurityEvent.STATUS_BLOCKED,
+        user=request.user,
+        description=(
+            f"bucket=pii_export path={request.path} "
+            f"limit={settings.RATE_LIMIT_PII_EXPORT_ATTEMPTS}/"
+            f"{settings.RATE_LIMIT_PII_EXPORT_WINDOW}s"
+        ),
+    )
+    return False
 
 
 def _terminate_other_sessions(user, keep_key=None):
@@ -1416,6 +1457,22 @@ def admin_security(request):
         )
 
     if request.GET.get("export") == "csv":
+        if not _pii_export_allowed(request):
+            return _pii_throttled_response()
+        # Ekspor = satu-satunya jalur yang mengeluarkan data banyak pelanggan
+        # sekaligus. Tanpa jejak, tidak ada cara membedakan unduhan rutin dari
+        # pengambilan data massal saat investigasi.
+        log_event(
+            request,
+            SecurityEvent.PII_EXPORTED,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description=(
+                f"jenis=security_events rows={min(events.count(), 2000)} "
+                f"type={type_filter or 'semua'} period={period_filter or 'semua'} "
+                f"query={bool(query)}"
+            ),
+        )
         response = HttpResponse(content_type="text/csv; charset=utf-8")
         response["Content-Disposition"] = (
             f'attachment; filename="trailgear_security_events_{timezone.localdate():%Y%m%d}.csv"'
@@ -1624,6 +1681,21 @@ def admin_reports(request):
         orders_qs = orders_qs.filter(created_at__date__lte=end_date)
 
     if request.GET.get("export") == "csv":
+        if not _pii_export_allowed(request):
+            return _pii_throttled_response()
+        # Ekspor laporan = PII massal (nama + telepon penyewa). Dicatat dengan
+        # jumlah baris & rentang periode agar bisa direkonsiliasi dengan
+        # berkas CSV yang beredar di luar sistem.
+        log_event(
+            request,
+            SecurityEvent.PII_EXPORTED,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description=(
+                f"jenis=rental_orders rows={min(orders_qs.count(), 5000)} "
+                f"periode={period} start={start_date or '-'} end={end_date or '-'}"
+            ),
+        )
         response = HttpResponse(content_type="text/csv; charset=utf-8")
         response["Content-Disposition"] = (
             f'attachment; filename="trailgear_laporan_sewa_{today:%Y%m%d}.csv"'

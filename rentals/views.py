@@ -4,17 +4,19 @@ import os
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db.models import Count
-from django.http import FileResponse, Http404, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
+from accounts import ratelimit
 from accounts.models import SecurityEvent
 from accounts.permissions import role_required
 from accounts.roles import ROLE_ADMIN, ROLE_CASHIER, has_role
@@ -51,6 +53,39 @@ def _safe_next(request, fallback: str) -> str:
     ):
         return candidate
     return fallback
+
+
+def _pii_allowed(request, bucket: str, limit: int, window: int) -> bool:
+    """Batasi akses ke endpoint yang menampilkan / mengeluarkan PII.
+
+    Dikunci per user (lihat ``ratelimit.pii_hit``) dan dicatat sebagai
+    SecurityEvent saat kuota habis, supaya pola enumerasi NIK oleh satu akun
+    staf tetap terlihat walau request-nya ditolak.
+    """
+    if ratelimit.pii_hit(request.user.pk, bucket, limit, window):
+        return True
+
+    log_event(
+        request,
+        SecurityEvent.PII_RATE_LIMITED,
+        SecurityEvent.STATUS_BLOCKED,
+        user=request.user,
+        description=f"bucket={bucket} limit={limit}/{window}s",
+    )
+    return False
+
+
+# Respons 429 untuk endpoint PII. Sengaja teks polos tanpa template: menolak
+# tidak boleh bergantung pada konteks template yang justru bisa memuat data.
+def _pii_throttled_response() -> HttpResponse:
+    response = HttpResponse(
+        "Terlalu banyak permintaan data pelanggan dalam waktu singkat. "
+        "Tunggu beberapa menit lalu coba lagi.",
+        status=429,
+        content_type="text/plain; charset=utf-8",
+    )
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 def _cart_count(request) -> int:
@@ -356,6 +391,16 @@ def order_detail(request, order_code):
         order_code=order_code,
     )
     is_staff_viewer = _is_staff_viewer(request.user)
+    # Halaman ini menampilkan NIK & telepon UTUH. Staf yang membuka ribuan
+    # pesanan berturut-turut adalah pola enumerasi, bukan operasional normal.
+    if is_staff_viewer and not _pii_allowed(
+        request,
+        "order_detail",
+        settings.RATE_LIMIT_PII_LOOKUP_ATTEMPTS,
+        settings.RATE_LIMIT_PII_LOOKUP_WINDOW,
+    ):
+        return _pii_throttled_response()
+
     if order.user_id != request.user.pk and not is_staff_viewer:
         log_event(
             request,
@@ -486,6 +531,14 @@ def upload_payment_proof(request, order_code):
 @login_required
 def payment_proof_file(request, order_code):
     """Sajikan berkas bukti bayar secara terotorisasi (bukan URL media publik)."""
+    if not _pii_allowed(
+        request,
+        "payment_proof_file",
+        settings.RATE_LIMIT_PII_FILE_ATTEMPTS,
+        settings.RATE_LIMIT_PII_FILE_WINDOW,
+    ):
+        return _pii_throttled_response()
+
     order = get_object_or_404(RentalOrder, order_code=order_code)
     if order.user_id != request.user.pk and not _is_staff_viewer(request.user):
         log_event(
@@ -529,6 +582,22 @@ def payment_proof_file(request, order_code):
     # diganti lewat unggah ulang atau setelah sesi berakhir.
     response["Cache-Control"] = "private, no-store, max-age=0"
     response["Pragma"] = "no-cache"
+
+    # Audit akses bukti bayar (nominal, rekening, nama penyewa). Sebelumnya
+    # hanya PENOLAKAN yang tercatat; akses sah oleh staf tidak meninggalkan
+    # jejak sama sekali. Akses oleh pemilik sendiri tidak dicatat agar log
+    # tidak tenggelam oleh refresh halaman pelanggan.
+    if order.user_id != request.user.pk:
+        log_event(
+            request,
+            SecurityEvent.PAYMENT_PROOF_VIEWED,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description=(
+                f"order={order.order_code} ext={ext} "
+                f"size={_proof_size(order)} jalur=payment_proof_file"
+            ),
+        )
     return response
 
 
@@ -612,6 +681,25 @@ def staff_order_list(request):
 def staff_order_lookup(request):
     """Pencarian cepat / scan kode booking & NIK untuk Kasir/Admin."""
     import re
+
+    # Endpoint ini menerima NIK 16 digit. NIK memuat kode wilayah + tanggal
+    # lahir, jadi ruang tebaknya jauh lebih kecil dari 10^16 — tanpa pembatas,
+    # satu akun kasir yang bocor bisa mengenumerasi NIK seluruh pelanggan.
+    if not _pii_allowed(
+        request,
+        "staff_order_lookup",
+        settings.RATE_LIMIT_PII_LOOKUP_ATTEMPTS,
+        settings.RATE_LIMIT_PII_LOOKUP_WINDOW,
+    ):
+        if _wants_json(request):
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "message": "Terlalu banyak pencarian. Tunggu beberapa menit.",
+                },
+                status=429,
+            )
+        return _pii_throttled_response()
 
     raw_q = (request.GET.get("q") or request.POST.get("q") or "").strip()[:120]
     if not raw_q:
@@ -763,6 +851,14 @@ def staff_order_action(request, order_code, action):
 @role_required(ROLE_CASHIER, ROLE_ADMIN)
 def return_inspection(request, order_code):
     """Halaman pemeriksaan fisik & serah terima pengembalian alat."""
+    if not _pii_allowed(
+        request,
+        "return_inspection",
+        settings.RATE_LIMIT_PII_FILE_ATTEMPTS,
+        settings.RATE_LIMIT_PII_FILE_WINDOW,
+    ):
+        return _pii_throttled_response()
+
     order = get_object_or_404(
         RentalOrder.objects.select_related("user").prefetch_related(
             "items__product"

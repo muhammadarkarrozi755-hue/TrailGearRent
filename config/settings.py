@@ -408,6 +408,18 @@ RATE_LIMIT_REGISTER_WINDOW = env_int("RATE_LIMIT_REGISTER_WINDOW", 600)  # detik
 RATE_LIMIT_LOGIN_ATTEMPTS = env_int("RATE_LIMIT_LOGIN_ATTEMPTS", 5)
 RATE_LIMIT_LOGIN_WINDOW = env_int("RATE_LIMIT_LOGIN_WINDOW", 600)  # detik
 
+# Rate limit per-USER untuk endpoint yang menampilkan/mengeluarkan PII
+# (lookup kasir, detail pesanan, berkas bukti bayar, pemeriksaan pengembalian).
+# Berbeda dari dua di atas yang per-IP: staf berbagi satu kantor/NAT, jadi
+# batas per-IP akan menghukum rekan kerja yang sah sementara penyerang cukup
+# berpindah IP. Kuncinya adalah user_id.
+RATE_LIMIT_PII_LOOKUP_ATTEMPTS = env_int("RATE_LIMIT_PII_LOOKUP_ATTEMPTS", 60)
+RATE_LIMIT_PII_LOOKUP_WINDOW = env_int("RATE_LIMIT_PII_LOOKUP_WINDOW", 600)
+RATE_LIMIT_PII_FILE_ATTEMPTS = env_int("RATE_LIMIT_PII_FILE_ATTEMPTS", 240)
+RATE_LIMIT_PII_FILE_WINDOW = env_int("RATE_LIMIT_PII_FILE_WINDOW", 600)
+RATE_LIMIT_PII_EXPORT_ATTEMPTS = env_int("RATE_LIMIT_PII_EXPORT_ATTEMPTS", 10)
+RATE_LIMIT_PII_EXPORT_WINDOW = env_int("RATE_LIMIT_PII_EXPORT_WINDOW", 3600)
+
 # Account lockout (lapisan kedua, berbasis akun & disimpan di database).
 # Berbeda dari rate limiting: yang dikunci adalah AKUN-nya, bukan IP.
 ACCOUNT_LOCKOUT_THRESHOLD = env_int("ACCOUNT_LOCKOUT_THRESHOLD", 10)  # kegagalan
