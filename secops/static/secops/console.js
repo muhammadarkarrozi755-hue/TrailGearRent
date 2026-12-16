@@ -339,14 +339,29 @@
     items.slice(0, 20).forEach(function (det) {
       var li = document.createElement("li");
       var when = det.last_ts ? prettyTime(det.last_ts) : "--:--";
-      var key = String(det.key || "").replace("user#", "u#").slice(0, 26);
+      // key_label sudah diresolusi server (user#299 -> "admin1", ip:1.2.3.4 -> "1.2.3.4").
+      var who = String(det.key_label || det.key || "").slice(0, 32);
+      var kindIcon = det.key_kind === "user" ? "\u{1F464}" : det.key_kind === "ip" ? "\u{1F310}" : "\u{2022}";
+      var evidence = det.evidence || [];
+      var shown = evidence.slice(0, 3).map(shortEvidence).join(" · ");
+      var more = evidence.length > 3 ? " +" + (evidence.length - 3) + " lagi" : "";
+
       li.innerHTML =
         '<span class="sev sev-' + det.severity + '">' + det.severity.slice(0, 8).toUpperCase() + "</span>" +
         '<span class="what">' + det.title +
-        "<small>" + det.rule_id + " · " + key + " · " + fmt(det.count) + " event</small></span>" +
+        '<small class="meta">' + det.rule_id + " · " + kindIcon + " " + who +
+        " · " + fmt(det.count) + " event · jendela " + fmt(Math.round((det.window_s || 0) / 60)) + "m" +
+        "</small>" +
+        (det.detail ? '<small class="detail">' + det.detail + "</small>" : "") +
+        (evidence.length
+          ? '<small class="ev">bukti ' + fmt(evidence.length) + ": " + shown + more + "</small>"
+          : '<small class="ev ev-none">tanpa sampel bukti</small>') +
+        "</span>" +
         '<span class="when">' + when + "</span>";
+
+      // Tooltip tetap ada sebagai jalur lengkap (semua bukti), bukan satu-satunya.
       li.title = (det.detail || "") + "\nkeyakinan: " + det.confidence +
-                 " · jendela: " + det.window_s + "s · bukti: " + (det.evidence || []).join(", ");
+                 " · jendela: " + det.window_s + "s\nbukti: " + evidence.join(", ");
       list.appendChild(li);
     });
 
@@ -391,6 +406,19 @@
       sig.length + " pola</span>";
   }
 
+  // "log:security.log:2026-12-16T04:39:34.471000+00:00:4992baa214"
+  // -> "log 11:39:34 4992ba" (jam lokal, cukup untuk mencari di berkas).
+  function shortEvidence(uid) {
+    var parts = String(uid).split(":");
+    var kind = parts[0] || "?";
+    var stamp = null;
+    for (var i = parts.length - 1; i >= 0; i--) {
+      if (/^\d{4}-\d{2}-\d{2}T/.test(parts[i])) { stamp = parts[i]; break; }
+    }
+    var code = parts[parts.length - 1].slice(0, 6);
+    return kind + (stamp ? " " + prettyTime(stamp) : "") + (code && code !== kind ? " " + code : "");
+  }
+
   function addEvent(event) {
     if (state.seen[event.uid]) return;
     state.seen[event.uid] = true;
@@ -401,9 +429,13 @@
     var level = event.severity === "critical" ? "crit"
       : event.severity === "high" ? "warn"
       : event.severity === "medium" ? "warn" : "info";
+    // `label` dari server = kalimat aksi ("Gagal login (kredensial salah)").
+    // Kode mentah tetap ada di tooltip agar bisa dipakai saat mencari di log.
+    var action = event.label || event.event_type;
+    row.title = event.event_type + (event.status ? " · status " + event.status : "");
     row.innerHTML =
       '<span class="t">' + prettyTime(event.ts) + "</span>" +
-      '<span class="l-' + level + '">[' + event.event_type + "]</span>" +
+      '<span class="l-' + level + '">[' + action + "]</span>" +
       "<span>" + actorLabel(event) +
       (event.network && event.network.ip ? " · " + event.network.ip : "") +
       (event.message ? " · " + event.message.slice(0, 60) : "") +

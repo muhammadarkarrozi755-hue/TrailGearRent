@@ -474,10 +474,27 @@ LOGGING = {
             "class": "logging.StreamHandler",
             "formatter": "verbose",
         },
+        # Telemetri/gangguan secops TIDAK boleh masuk security.log: berkas itu
+        # adalah audit trail, dan traceback multi-baris di dalamnya membuat
+        # baris tak terbaca (`UNPARSED`) yang mengotori umpan console serta
+        # statistik integritas (rule INT-01).
+        "secops_file": {
+            "class": "logging.handlers.RotatingFileHandler",
+            "filename": str(LOG_DIR / "secops.log"),
+            "maxBytes": 2 * 1024 * 1024,
+            "backupCount": 2,
+            "encoding": "utf-8",
+            "formatter": "verbose",
+        },
     },
     "loggers": {
         "trailgear.security": {
             "handlers": ["security_file", "console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+        "trailgear.secops": {
+            "handlers": ["secops_file", "console"],
             "level": "INFO",
             "propagate": False,
         },

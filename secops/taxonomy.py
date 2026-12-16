@@ -83,6 +83,71 @@ EVENT_TAXONOMY: dict[str, tuple[str, str]] = {
     "UNPARSED": (CAT_OTHER, INFO),
 }
 
+# Label manusiawi untuk umpan console.
+#
+# Kenapa ada di sini dan bukan di JS: `event_type` mentah (`LOGIN_FAILED`,
+# `HTTP_4XX`) adalah kode mesin — analis yang membaca console butuh kalimat
+# aksi. Label ini juga dipakai API (`/api/secops/events` -> `label`) supaya
+# hanya ada SATU daftar; kalau ditulis ulang di JS, cepat atau lambat keduanya
+# berbeda dan console menampilkan dua nama untuk hal yang sama.
+#
+# Gaya penulisan: predikat aksi, bukan kata benda. "Membuka NIK/telepon
+# pelanggan" lebih jelas daripada "PII revealed".
+LABELS: dict[str, str] = {
+    # Auth
+    "LOGIN_SUCCESS": "Login berhasil",
+    "LOGIN_FAILED": "Gagal login (kredensial salah)",
+    "LOGOUT": "Logout",
+    "REGISTER_SUCCESS": "Pendaftaran berhasil",
+    "REGISTER_FAILED": "Pendaftaran gagal",
+    "PASSWORD_CHANGED": "Mengubah kata sandi",
+    "RATE_LIMIT_LOGIN": "Dibatasi: percobaan login terlalu sering",
+    "RATE_LIMIT_REGISTER": "Dibatasi: percobaan daftar terlalu sering",
+    "ACCOUNT_DISABLED": "Akun dinonaktifkan",
+    "ACCOUNT_LOCKED": "Akun terkunci sementara (lockout)",
+    # RBAC
+    "ACCESS_DENIED": "Ditolak: mengakses area tanpa hak",
+    "MAKER_CHECKER_VIOLATION": "Melanggar pemisahan maker-checker",
+    # PII
+    "PII_REVEALED": "Membuka NIK/telepon pelanggan",
+    "PII_EXPORTED": "Mengekspor massal data pelanggan (CSV)",
+    "PII_RATE_LIMITED": "Dibatasi: akses data pribadi berulang",
+    "PAYMENT_PROOF_VIEWED": "Membuka berkas bukti pembayaran",
+    # Payment
+    "PAYMENT_PROOF_UPLOADED": "Mengunggah bukti pembayaran",
+    "PAYMENT_PROOF_REJECTED": "Bukti pembayaran ditolak",
+    # Business
+    "ORDER_APPROVED": "Memverifikasi pesanan",
+    "ORDER_CANCELLED": "Membatalkan pesanan",
+    "RETURN_COMPLETED": "Memproses pengembalian alat",
+    "FINE_PAID": "Melunasi denda keterlambatan",
+    # Admin
+    "ADMIN_USER_UPDATED": "Mengubah role/status akun",
+    "ADMIN_SECURITY_OVERRIDE": "Membuka blokir / reset keamanan",
+    "ADMIN_CATALOG_UPDATED": "Mengelola barang/kategori/stok",
+    "SECURITY_CONSOLE_VIEWED": "Membuka Security Console",
+    # Telemetri HTTP
+    "HTTP_2XX": "Request sukses (2xx)",
+    "HTTP_3XX": "Redirect (3xx)",
+    "HTTP_4XX": "Request ditolak (4xx)",
+    "HTTP_5XX": "Error server (5xx)",
+    "HTTP_OTHER": "Request HTTP (status tak dikenal)",
+    # Dari berkas log
+    "CSRF_FAILED": "Token CSRF tidak sah ditolak",
+    "LOG_WRITE_FAILED": "Audit trail gagal ditulis",
+    "LOG_ROTATED": "Berkas log dirotasi",
+    "UNPARSED": "Baris log tidak terbaca",
+}
+
+
+def label_of(event_type: str | None) -> str:
+    """Label manusiawi; jatuh kembali ke kode mentah bila belum dipetakan."""
+    if not event_type:
+        return "Tanpa tipe"
+    key = str(event_type)
+    return LABELS.get(key, key)
+
+
 # Tipe yang hanya bisa berasal dari berkas log; dipakai untuk memastikan
 # sumber DB tidak "mengarang" event yang tidak dikenal modelnya.
 LOG_ONLY_TYPES = frozenset(

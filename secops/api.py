@@ -24,8 +24,11 @@ from django.http import JsonResponse
 
 from .envelope import iso_z
 from .registry import SourceRegistry
+from .taxonomy import label_of
 
-SUMMARY_CACHE_KEY = "secops:summary:v1"
+# v2: payload summary kini memuat `label` per tipe dan `key_label` per temuan.
+# Naikkan versi agar cache lama (tanpa label) tidak disajikan setelah deploy.
+SUMMARY_CACHE_KEY = "secops:summary:v2"
 SUMMARY_TTL = 30  # detik; angka tidak perlu lebih segar dari ini untuk agregat
 
 
@@ -143,7 +146,12 @@ def events(request):
             "took_ms": round((time.perf_counter() - started) * 1000, 1),
             "kind": kind,
             "count": len(items),
-            "events": [event.to_dict() for event in items],
+            # `label` = kalimat aksi manusiawi; `event_type` tetap dikirim
+            # apa adanya untuk filter/mesin. Frontend memakai `label`.
+            "events": [
+                {**event.to_dict(), "label": label_of(event.event_type)}
+                for event in items
+            ],
         }
     )
 
@@ -186,6 +194,84 @@ def summary(request):
 
     payload = _summary_cached(hours)
     return JsonResponse(payload)
+
+
+def _annotate_detections(detections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Lengkapi temuan dengan label pelaku yang bisa dibaca manusia.
+
+    Mesin menyimpan kunci mentah (`user#299`, `ip:198.51.100.77`) karena itu
+    yang stabil untuk agregasi. Tetapi `user#299` tidak berarti apa pun bagi
+    analis: tanpa langkah ini console menampilkan angka primer dan penyidik
+    harus menebak siapa orangnya. Jadi:
+
+    - `key_label` : username untuk `user#`, alamat IP untuk `ip:` **dan** untuk
+      alamat IP telanjang (rule ber-`key="ip"` menyimpan IP tanpa prefiks),
+      apa adanya untuk kunci lain (mis. `1.2.3.4|budi` pada rule
+      `ip_identifier`, atau tipe event pada rule integritas);
+    - `key_kind`  : "user" | "ip" | "other" — supaya UI bisa memberi ikon;
+    - `evidence_count` : jumlah bukti (daftar `evidence` panjangnya bisa
+      puluhan; UI hanya perlu tahu berapa banyak dan menampilkan sebagian).
+
+    Kalau lookup user gagal (DB down), label jatuh kembali ke kunci mentah —
+    console tetap jujur, tidak menampilkan nama yang salah.
+    """
+    if not detections:
+        return detections
+
+    ids: set[int] = set()
+    for det in detections:
+        key = str(det.get("key") or "")
+        if key.startswith("user#"):
+            try:
+                ids.add(int(key[5:]))
+            except ValueError:
+                continue
+
+    names: dict[str, str] = {}
+    if ids:
+        try:
+            from django.contrib.auth import get_user_model
+
+            names = {
+                str(pk): username
+                for pk, username in get_user_model()
+                .objects.filter(pk__in=ids)
+                .values_list("pk", "username")
+            }
+        except Exception:  # pragma: no cover - DB down
+            names = {}
+
+    for det in detections:
+        key = str(det.get("key") or "")
+        if key.startswith("user#"):
+            det["key_kind"] = "user"
+            det["key_label"] = names.get(key[5:], f"{key} (tak dikenal)")
+        elif key.startswith("ip:"):
+            det["key_kind"] = "ip"
+            det["key_label"] = key[3:]
+        elif key.startswith("id:"):
+            det["key_kind"] = "identifier"
+            det["key_label"] = key[3:]
+        elif _looks_like_ip(key):
+            # Rule ber-key "ip" menyimpan alamat telanjang (tanpa prefiks).
+            det["key_kind"] = "ip"
+            det["key_label"] = key
+        else:
+            det["key_kind"] = "other"
+            det["key_label"] = key
+        det["evidence_count"] = len(det.get("evidence") or [])
+    return detections
+
+
+def _looks_like_ip(value: str) -> bool:
+    """True bila `value` alamat IPv4/IPv6 yang sah (tanpa prefiks)."""
+    import ipaddress
+
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
 
 
 def _with_usernames(counts: dict[str, int], top: int = 5) -> list[dict[str, Any]]:
@@ -250,6 +336,8 @@ def _summary_cached(hours: int) -> dict[str, Any]:
     from .engine import run as run_rules
 
     report = run_rules(raw, events)
+    detection_report = report.to_dict()
+    _annotate_detections(detection_report.get("detections") or [])
 
     by_type: dict[str, int] = {}
     type_map: dict[str, dict[str, str]] = {}
@@ -265,7 +353,12 @@ def _summary_cached(hours: int) -> dict[str, Any]:
     for event in events:
         by_type[event.event_type] = by_type.get(event.event_type, 0) + 1
         type_map.setdefault(
-            event.event_type, {"category": event.category, "severity": event.severity}
+            event.event_type,
+            {
+                "category": event.category,
+                "severity": event.severity,
+                "label": label_of(event.event_type),
+            },
         )
         by_category[event.category] = by_category.get(event.category, 0) + 1
         by_severity[event.severity] = by_severity.get(event.severity, 0) + 1
@@ -305,7 +398,7 @@ def _summary_cached(hours: int) -> dict[str, Any]:
         "facets": _trim_facets(facets),
         # Deteksi dan event adalah dua angka berbeda dan tidak boleh saling
         # menggantikan: `totals.events` = bahan mentah, `detections` = temuan.
-        "detections": report.to_dict(),
+        "detections": detection_report,
     }
     cache.set(key, payload, SUMMARY_TTL)
     return payload

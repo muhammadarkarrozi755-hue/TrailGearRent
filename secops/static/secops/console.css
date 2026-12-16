@@ -480,8 +480,27 @@ body {
 .sev-low { background: var(--low); }
 .sev-info { background: var(--info); }
 
-.finding-list .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.finding-list li { align-items: start; }
+/* Temuan harus BICARA tanpa hover: judul + detail + bukti tampil inline.
+   Dulu semuanya hanya ada di atribut title sehingga tidak terbaca di layar
+   sentuh dan tidak bisa di-copy. */
+.finding-list .what { overflow: hidden; white-space: normal; min-width: 0; }
 .finding-list .what small { display: block; color: var(--muted); font-size: 10.5px; font-family: var(--mono); }
+.finding-list .what small.meta { margin-top: 2px; }
+.finding-list .what small.detail {
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.45;
+  margin-top: 3px;
+  color: inherit;
+  opacity: .85;
+}
+.finding-list .what small.ev {
+  font-size: 10px;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.finding-list .what small.ev-none { opacity: .6; font-style: italic; }
 .finding-list .when { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
 
 /* =========================== RESPONSIF =========================== */

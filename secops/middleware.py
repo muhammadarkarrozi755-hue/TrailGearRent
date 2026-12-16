@@ -32,7 +32,10 @@ from urllib.parse import unquote_plus
 
 from django.conf import settings
 
-logger = logging.getLogger("trailgear.security")
+# Sengaja BUKAN "trailgear.security": logger itu menulis ke logs/security.log
+# (audit trail). Traceback dari kegagalan telemetri di sana akan menjadi baris
+# tak terbaca (`UNPARSED`) dan mengotori audit serta hitungan integritas.
+logger = logging.getLogger("trailgear.secops")
 
 # `/api/secops/*` dikecualikan: console memanggil API-nya sendiri setiap 5 detik.
 # Tanpa pengecualian ini, umpan dan statistik dipenuhi lalu lintas si pemantau
