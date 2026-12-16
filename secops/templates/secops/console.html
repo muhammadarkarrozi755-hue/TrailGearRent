@@ -1,0 +1,166 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security Console — TrailGear Rent</title>
+  <link rel="stylesheet" href="{% static 'css/fonts.css' %}">
+  <link rel="stylesheet" href="{% static 'secops/console.css' %}">
+</head>
+<body>
+
+<header class="appbar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2"
+           stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3 L20 19 H4 Z"></path><path d="M12 10 L16 19 H8 Z"></path>
+      </svg>
+    </span>
+    <div class="brand-text">
+      <strong>TRAILGEAR</strong>
+      <small>SECURITY CONSOLE</small>
+    </div>
+  </div>
+
+  <nav class="pills" aria-label="Kontrol tampilan">
+    <a class="pill" href="{% url 'accounts:admin_dashboard' %}">← Dashboard</a>
+    <button class="pill" type="button" data-action="fit">Fit</button>
+    <button class="pill" type="button" id="refresh-btn">Muat ulang</button>
+    <button class="pill pill-theme" type="button" id="theme-toggle"
+            data-action="theme" aria-pressed="false" title="Ganti tema (T)">
+      <span class="theme-icon" aria-hidden="true">◐</span>
+      <span class="theme-label">Gelap</span>
+    </button>
+  </nav>
+
+  <div class="engine" id="engine">
+    <span class="engine-dot" aria-hidden="true"></span>
+    <span class="engine-label">SUMBER: —</span>
+    <span class="engine-clock" id="clock">--:--:--</span>
+  </div>
+</header>
+
+<main class="grid">
+
+  <!-- ============================ KIRI ============================ -->
+  <aside class="col col-left">
+
+    <section class="panel target">
+      <header class="panel-head">
+        <h2>Sumber Data</h2>
+        <span class="tag" id="window-tag">24 JAM</span>
+      </header>
+      <dl class="kv">
+        <dt>Audit trail</dt><dd>accounts_securityevent</dd>
+        <dt>Berkas log</dt><dd>logs/security.log</dd>
+        <dt>Telemetri HTTP</dt><dd class="pending">belum aktif (F3)</dd>
+        <dt>Rentang data</dt><dd id="range-value">—</dd>
+      </dl>
+      <div class="status-row" id="source-chips">
+        <span class="chip chip-off"><i></i>memuat…</span>
+      </div>
+      <div class="stamp">
+        <span>diperbarui</span><strong id="stamp-time">--:--:--</strong>
+      </div>
+    </section>
+
+    <section class="panel telemetry">
+      <header class="panel-head">
+        <h2>Telemetry</h2>
+        <span class="tag" id="feed-tag">LIVE</span>
+      </header>
+      <div class="term" id="term" role="log" aria-live="polite"></div>
+      <div class="term-foot">
+        <span id="feed-count">0 event</span>
+        <span id="feed-error" class="feed-error" hidden></span>
+      </div>
+    </section>
+
+  </aside>
+
+  <!-- ============================ TENGAH ============================ -->
+  <section class="panel graph-panel">
+    <header class="panel-head graph-head">
+      <div>
+        <h2>Security Graph</h2>
+        <p class="meta">per kategori · <span id="node-count">0</span> NODE / <span id="edge-count">0</span> EDGE</p>
+      </div>
+      <div class="graph-tools">
+        <span class="tag tag-warn" title="Angka pada node adalah jumlah event mentah; temuan rule ada di panel Deteksi">
+          GRAF = EVENT MENTAH
+        </span>
+        <button class="pill pill-sm" type="button" data-action="collapse" aria-pressed="false">Collapse</button>
+        <button class="icon-btn" type="button" data-action="zoom-in" aria-label="Perbesar">+</button>
+        <button class="icon-btn" type="button" data-action="zoom-out" aria-label="Perkecil">−</button>
+      </div>
+    </header>
+
+    <div class="canvas" id="canvas">
+      <svg id="graph" role="img" aria-label="Graf kategori peristiwa keamanan TrailGear"></svg>
+      <div class="node-card" id="node-card" hidden></div>
+    </div>
+
+    <footer class="legend">
+      <span class="lg lg-auth"><i></i>Autentikasi</span>
+      <span class="lg lg-rbac"><i></i>Kontrol akses</span>
+      <span class="lg lg-pii"><i></i>Data pribadi</span>
+      <span class="lg lg-admin"><i></i>Admin</span>
+      <span class="lg lg-int"><i></i>Integritas / lain</span>
+    </footer>
+  </section>
+
+  <!-- ============================ KANAN ============================ -->
+  <aside class="col col-right">
+
+    <section class="panel findings">
+      <header class="panel-head">
+        <h2>Komposisi Severity</h2>
+        <span class="tag" id="total-events">0 EVENT</span>
+      </header>
+      <ul class="sev-list" id="sev-list"></ul>
+      <div class="risk">
+        <div class="risk-top">
+          <span>SKOR RISIKO</span><strong id="risk-score">0.0</strong>
+        </div>
+        <div class="risk-bar"><span class="risk-marker" id="risk-marker" style="left:0%"></span></div>
+        <p class="risk-note" id="risk-note">
+          Dihitung dari <em>deteksi</em>, bukan dari jumlah event.
+        </p>
+      </div>
+    </section>
+
+    <section class="panel daftar">
+      <header class="panel-head">
+        <h2>Asal &amp; Pelaku</h2>
+        <span class="muted">jendela aktif</span>
+      </header>
+      <div class="facet-grid">
+        <div class="facet">
+          <h3>IP teratas</h3>
+          <ul id="top-ips"><li class="facet-empty">memuat…</li></ul>
+        </div>
+        <div class="facet">
+          <h3>Pelaku teratas</h3>
+          <ul id="top-actors"><li class="facet-empty">memuat…</li></ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel daftar">
+      <header class="panel-head">
+        <h2>Deteksi</h2>
+        <span class="tag" id="det-count">0</span>
+      </header>
+      <ul class="finding-list" id="detection-list"></ul>
+      <div class="det-foot" id="det-foot"></div>
+    </section>
+
+  </aside>
+</main>
+
+{{ bootstrap|json_script:"secops-bootstrap" }}
+<script src="{% static 'secops/console.js' %}"></script>
+</body>
+</html>

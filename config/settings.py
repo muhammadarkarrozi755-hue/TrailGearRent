@@ -105,6 +105,9 @@ INSTALLED_APPS = [
     'catalog',
     # App lokal: keranjang, checkout, dan pemesanan sewa
     'rentals',
+    # App lokal: Security Console — analitik audit trail (read-only).
+    # Belum punya model pada F2, jadi tidak ada migrasi yang dibutuhkan.
+    'secops',
 ]
 
 MIDDLEWARE = [
@@ -121,6 +124,10 @@ MIDDLEWARE = [
     'accounts.middleware.PasswordExpiryMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'accounts.middleware.PermissionsPolicyMiddleware',
+    # Telemetri HTTP Security Console (L2). Read-only terhadap request:
+    # hanya mencatat fakta request setelah respons selesai. Otomatis nonaktif
+    # saat test suite berjalan agar tidak menambah query diam-diam.
+    'secops.middleware.RequestTelemetryMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -498,6 +505,34 @@ TIME_ZONE = 'Asia/Jakarta'
 USE_I18N = True
 
 USE_TZ = True
+
+
+# ---------------------------------------------------------------------------
+# Security Console (secops) — lapisan analitik di atas audit trail
+# ---------------------------------------------------------------------------
+# Read-only: `accounts_securityevent` hanya dibaca, tidak pernah ditulis.
+# `LOG_TZ` penting karena timestamp di berkas log bersifat naif (mengikuti zona
+# waktu proses Python, bukan TIME_ZONE Django); tanpa ini korelasi lintas
+# sumber akan meleset beberapa jam.
+SECOPS = {
+    "LOG_PATH": LOG_DIR / "security.log",
+    "LOG_TZ": TIME_ZONE,
+    "LOG_ENABLED": env_bool("SECOPS_LOG_ENABLED", True),
+    # Telemetri HTTP (tabel secops_requestevent).
+    "HTTP_ENABLED": env_bool("SECOPS_HTTP_ENABLED", True),
+    "TELEMETRY_ENABLED": env_bool("SECOPS_TELEMETRY", True),
+    # Payload mentah TIDAK disimpan kecuali diminta sadar (risiko PII).
+    "CAPTURE_PAYLOAD": env_bool("SECOPS_CAPTURE_PAYLOAD", False),
+    # Sampling GET; POST/PUT/DELETE selalu dicatat.
+    "SAMPLE_GET": float(os.environ.get("SECOPS_SAMPLE_GET", "1.0")),
+    "TELEMETRY_IN_TESTS": env_bool("SECOPS_TELEMETRY_IN_TESTS", False),
+    # Retensi telemetri HTTP (hari). Audit `accounts_securityevent` TIDAK
+    # dipangkas oleh nilai ini — ia bukti, bukan log. Dipakai `secops_purge`
+    # (jalankan harian lewat cron/systemd timer).
+    "HTTP_RETENTION_DAYS": int(os.environ.get("SECOPS_HTTP_RETENTION_DAYS", "30")),
+    # Ukuran batch DELETE agar tidak mengunci tabel dalam satu transaksi besar.
+    "PURGE_BATCH": int(os.environ.get("SECOPS_PURGE_BATCH", "5000")),
+}
 
 
 # Static files (CSS, JavaScript, Images)

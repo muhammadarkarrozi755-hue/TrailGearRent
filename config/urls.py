@@ -12,6 +12,8 @@ urlpatterns = [
     path("", include("accounts.urls")),
     path("", include("catalog.urls")),
     path("", include("rentals.urls")),
+    # Security Console: /dashboard/admin/security-console/ + /api/secops/*
+    path("", include("secops.urls")),
 ]
 
 # Django admin hanya aktif bila ENABLE_DJANGO_ADMIN=True. Nilainya default
