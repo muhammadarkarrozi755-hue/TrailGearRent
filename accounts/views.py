@@ -1,5 +1,7 @@
 """Views authentication TrailGear (session based, tanpa JWT)."""
 
+import logging
+
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import (
@@ -33,6 +35,8 @@ from .roles import (
 from .security import log_event
 
 User = get_user_model()
+
+logger = logging.getLogger("trailgear.security")
 
 GENERIC_LOGIN_ERROR = "Username/email atau password tidak valid."
 RATE_LIMIT_LOGIN_ERROR = (
@@ -1358,7 +1362,13 @@ def _build_user_access_review():
         with connection.cursor() as cur:
             cur.execute(
                 "SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, "
-                "rolcanlogin, rolvaliduntil "
+                "rolcanlogin, "
+                # rolvaliduntil default-nya 'infinity' untuk role tanpa masa
+                # berlaku. psycopg menolak nilai itu ("timestamp too large
+                # after year 10K") dan dulu menggagalkan SELURUH query — tabel
+                # UAR DBMS jadi kosong tanpa pesan apa pun. Petakan ke NULL.
+                "CASE WHEN rolvaliduntil = 'infinity'::timestamptz "
+                "THEN NULL ELSE rolvaliduntil END "
                 "FROM pg_roles WHERE rolname NOT LIKE 'pg_%' ORDER BY rolname"
             )
             now_ts = timezone.now()
@@ -1410,7 +1420,9 @@ def _build_user_access_review():
                 row = cur.fetchone()
                 db_audit_config[param] = row[0] if row else "—"
     except Exception:
-        pass
+        # Jangan telan diam-diam: tabel UAR DBMS kosong terlihat sama dengan
+        # "tidak ada role berisiko", dan itu justru menyesatkan auditor.
+        logger.warning("UAR DBMS gagal dibangun", exc_info=True)
 
     return app_rows, db_rows, db_audit_config
 

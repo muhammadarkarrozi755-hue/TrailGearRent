@@ -136,6 +136,11 @@ TEMPLATES = [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                # Informasi kontak resmi (alamat, WhatsApp, email, jam buka).
+                # Tanpa entri ini seluruh template merender `site_info` kosong:
+                # footer tanpa alamat, tautan WhatsApp dengan href="" — dan
+                # "Lupa password? Hubungi admin" jadi tautan mati.
+                'config.context_processors.site_info',
                 'accounts.context_processors.roles',
                 'catalog.context_processors.nav_categories',
                 'rentals.context_processors.cart_summary',
