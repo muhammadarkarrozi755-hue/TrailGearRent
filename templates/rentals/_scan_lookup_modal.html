@@ -192,7 +192,13 @@
         const data = await res.json();
         renderResult(data);
       } catch (err) {
-        form.submit();
+        // JANGAN `form.submit()` di sini: itu mengirim request KEDUA untuk
+        // pencarian yang sama. Setiap permintaan ke staff_order_lookup
+        // mencatat PII_REVEALED, sehingga fallback ini menggandakan jejak
+        // audit (dan sempat membuat satu akses tercatat dua kali).
+        // Pengguna tanpa JavaScript tetap bisa memakai form seperti biasa
+        // karena action+method ada di HTML.
+        renderResult({ ok: false, message: "Gagal menghubungi server. Silakan coba lagi." });
       } finally {
         if (submitBtn) {
           submitBtn.disabled = false;

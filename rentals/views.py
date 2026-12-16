@@ -20,7 +20,7 @@ from accounts import ratelimit
 from accounts.models import SecurityEvent
 from accounts.permissions import role_required
 from accounts.roles import ROLE_ADMIN, ROLE_CASHIER, has_role
-from accounts.security import log_event
+from accounts.security import log_event, log_pii_access
 from catalog.models import Product
 
 from . import services
@@ -415,16 +415,14 @@ def order_detail(request, order_code):
     # Sebelumnya hanya staff_order_lookup yang mencatat PII_REVEALED,
     # sehingga staf bisa membuka NIK penuh lewat halaman detail tanpa jejak.
     if is_staff_viewer and order.user_id != request.user.pk:
-        log_event(
+        # Idempoten: satu request = satu catatan akses (lihat log_pii_access).
+        log_pii_access(
             request,
-            SecurityEvent.PII_REVEALED,
-            SecurityEvent.STATUS_SUCCESS,
+            order_code=order.order_code,
+            nik_masked=_mask_id_number(order.id_card_number),
+            phone_masked=_mask_phone(order.phone_number),
+            jalur="order_detail",
             user=request.user,
-            description=(
-                f"order={order.order_code} "
-                f"nik={_mask_id_number(order.id_card_number)} "
-                f"phone={_mask_phone(order.phone_number)} jalur=order_detail"
-            ),
         )
 
     return render(
@@ -743,15 +741,13 @@ def staff_order_lookup(request):
     # Audit akses PII oleh staf (temuan M7): setiap kecocokan lookup
     # tercatat dengan NIK/telepon TERMASKING — nilai penuh tidak pernah masuk
     # ke tabel SecurityEvent maupun logs/security.log.
-    log_event(
+    log_pii_access(
         request,
-        SecurityEvent.PII_REVEALED,
-        SecurityEvent.STATUS_SUCCESS,
+        order_code=order.order_code,
+        nik_masked=_mask_id_number(order.id_card_number),
+        phone_masked=_mask_phone(order.phone_number),
+        jalur="staff_order_lookup",
         user=request.user,
-        description=(
-            f"order={order.order_code} nik={_mask_id_number(order.id_card_number)} "
-            f"phone={_mask_phone(order.phone_number)} jalur=staff_order_lookup"
-        ),
     )
 
     if _wants_json(request):
@@ -877,16 +873,13 @@ def return_inspection(request, order_code):
     # Dicatat pada GET maupun POST karena form pemeriksaan sudah memuat NIK
     # di halaman — bukan hanya saat submit.
     if order.user_id != request.user.pk:
-        log_event(
+        log_pii_access(
             request,
-            SecurityEvent.PII_REVEALED,
-            SecurityEvent.STATUS_SUCCESS,
+            order_code=order.order_code,
+            nik_masked=_mask_id_number(order.id_card_number),
+            phone_masked=_mask_phone(order.phone_number),
+            jalur="return_inspection",
             user=request.user,
-            description=(
-                f"order={order.order_code} "
-                f"nik={_mask_id_number(order.id_card_number)} "
-                f"phone={_mask_phone(order.phone_number)} jalur=return_inspection"
-            ),
         )
 
     form = ReturnInspectionForm(
