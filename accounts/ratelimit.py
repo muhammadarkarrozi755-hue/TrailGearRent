@@ -64,7 +64,8 @@ def client_ip(request):
     """
     remote = _parse_ip(request.META.get("REMOTE_ADDR"))
     if remote is None:
-        return "0.0.0.0"
+        # Nilai pengganti untuk klien tanpa REMOTE_ADDR valid, bukan alamat bind.
+        return "0.0.0.0"  # nosec B104
 
     networks = _trusted_networks()
     if not networks or not _in_networks(remote, networks):

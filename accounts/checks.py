@@ -9,7 +9,8 @@ aplikasi dev dipindah ke server tanpa mengubah .env.
 from django.conf import settings
 from django.core.checks import Warning, register
 
-_LOOPBACK = {"127.0.0.1", "localhost", "::1", "[::1]", "0.0.0.0", "testserver"}
+# "0.0.0.0" di sini entri allowlist host, bukan alamat bind (B104).
+_LOOPBACK = {"127.0.0.1", "localhost", "::1", "[::1]", "0.0.0.0", "testserver"}  # nosec B104
 
 
 @register()

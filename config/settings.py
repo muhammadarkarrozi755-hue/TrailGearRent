@@ -77,7 +77,8 @@ if IS_PRODUCTION and DEBUG:
 # Temuan K1 (lapis kedua): dengan DEBUG=True, Django menyajikan halaman error
 # lengkap. Itu hanya boleh untuk loopback. Host lain -> berhenti, kecuali
 # operator menyatakan eksplisit bahwa ini memang dev (DJANGO_DEV_ALLOW_DEBUG_HOSTS).
-_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver", "0.0.0.0"}
+# "0.0.0.0" di sini allowlist host, bukan alamat bind (B104).
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver", "0.0.0.0"}  # nosec B104
 if DEBUG and not env_bool("DJANGO_DEV_ALLOW_DEBUG_HOSTS", False):
     _public_hosts = [h for h in ALLOWED_HOSTS if h not in _LOOPBACK_HOSTS]
     if _public_hosts:
