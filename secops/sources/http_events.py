@@ -97,7 +97,7 @@ class HttpEventsSource(Source):
         model = self._model()
         if model is None:
             return {"source": self.name, "kind": self.kind, "status": STATUS_DOWN,
-                    "error": "tabel belum ada (migrasi F3 belum dijalankan)"}
+                    "error": "tabel belum ada (jalankan: python manage.py migrate secops)"}
         try:
             last = model.objects.order_by("-ts").values_list("ts", flat=True).first()
             total = model.objects.count()
