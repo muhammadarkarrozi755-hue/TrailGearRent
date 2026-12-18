@@ -89,8 +89,8 @@ hostssl postgres    tg_user  ::1/128       scram-sha-256
 ```
 
 ```bash
-.venv/bin/python manage.py test secops        # 130 test
-.venv/bin/python manage.py test               # 489 test (seluruh proyek)
+.venv/bin/python manage.py test secops        # 148 test
+.venv/bin/python manage.py test               # 507 test (seluruh proyek)
 ```
 
 Tanpa `CREATEDB`, gejalanya `permission denied to create database`; tanpa entri
@@ -108,7 +108,7 @@ secops/
   api.py views.py urls.py
   middleware.py    # RequestTelemetryMiddleware
   management/commands/secops_purge.py
-  tests/           # 130 test
+  tests/           # 148 test
 ```
 
 Kontrak antar sumber: `fetch()` selalu terbaru-dulu dan berupa generator;

@@ -206,6 +206,7 @@ body {
 .kv dt { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); }
 .kv dd { font-size: 13px; font-weight: 600; word-break: break-word; }
 .kv dd.pending { color: var(--med); font-weight: 600; }
+.kv dd.ok { color: var(--accent-text); font-weight: 600; }
 
 .status-row { display: flex; gap: 6px; padding: 0 14px 12px; flex-wrap: wrap; }
 

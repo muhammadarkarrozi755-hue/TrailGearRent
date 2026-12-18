@@ -262,6 +262,28 @@
       chips.appendChild(chip);
     });
 
+    // Status sumber HTTP (F3) — dulu teksnya di-hardcode "belum aktif (F3)"
+    // sehingga console berbohong saat telemetri justru hidup. Ambil dari
+    // `availability.http` + baris yang dilaporkan sumber, jangan menebak.
+    var avail = state.health.availability || {};
+    var httpSrc = null;
+    sources.forEach(function (src) { if (src.kind === "http") { httpSrc = src; } });
+    var httpDd = $("#http-status");
+    if (httpDd) {
+      if (avail.http) {
+        httpDd.textContent = "aktif" +
+          (httpSrc && httpSrc.rows_total != null ? " · " + fmt(httpSrc.rows_total) + " baris" : "");
+        httpDd.className = "ok";
+      } else if (httpSrc && httpSrc.error) {
+        httpDd.textContent = httpSrc.error;
+        httpDd.className = "pending";
+      } else {
+        httpDd.textContent = "nonaktif (SECOPS_TELEMETRY=0)";
+        httpDd.className = "pending";
+      }
+      httpDd.title = httpSrc ? JSON.stringify(httpSrc) : "";
+    }
+
     var up = sources.filter(function (s) { return s.status === "ok"; }).length;
     $("#engine").className = "engine" + (up === 0 ? " engine-down" : "");
     $("#engine .engine-label").textContent = "SUMBER: " + up + "/" + sources.length;

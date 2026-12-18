@@ -1,9 +1,8 @@
 """AppConfig untuk Security Console.
 
-Belum didaftarkan di `INSTALLED_APPS` pada tahap F1 — sengaja. Paket ini
-sudah bisa dipakai sebagai *library* (CLI, tes, analisis offline) tanpa
-menyentuh konfigurasi Django sama sekali. Pendaftaran dilakukan di F3
-bersamaan dengan migrasi tabel HTTP.
+Terdaftar di `INSTALLED_APPS` sejak F3 (bersamaan dengan migrasi tabel
+`secops_requestevent` dan middleware telemetri HTTP). Sebelum itu paket ini
+sengaja berdiri sebagai *library* murni tanpa menyentuh konfigurasi Django.
 """
 
 from __future__ import annotations
@@ -16,6 +15,6 @@ class SecopsConfig(AppConfig):
     name = "secops"
     verbose_name = "Security Console"
 
-    def ready(self) -> None:  # pragma: no cover - belum ada signal di F1
-        """Tempat mendaftarkan signal di tahap berikutnya (F3/F4)."""
+    def ready(self) -> None:  # pragma: no cover - belum ada signal
+        """Tempat mendaftarkan signal bila kelak dibutuhkan."""
         return None
