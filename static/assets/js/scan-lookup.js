@@ -169,9 +169,14 @@
       submitBtn.textContent = "Mencari...";
     }
     try {
-      const url = form.action + "?q=" + encodeURIComponent(q) + "&format=json";
-      const res = await fetch(url, {
-        headers: { "X-Requested-With": "XMLHttpRequest", "Accept": "application/json" },
+      const res = await fetch(form.action, {
+        method: "POST",
+        body: new FormData(form),
+        headers: {
+          "X-Requested-With": "XMLHttpRequest",
+          "Accept": "application/json",
+          "X-CSRFToken": getCsrfToken(),
+        },
         credentials: "same-origin",
       });
       const data = await res.json();

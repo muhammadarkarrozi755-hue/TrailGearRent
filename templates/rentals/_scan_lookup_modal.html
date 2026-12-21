@@ -10,7 +10,8 @@
       <button type="button" class="rt-scan-close" id="btnCloseScanModal" aria-label="Tutup dialog">&times;</button>
     </div>
 
-    <form method="get" action="{% url 'rentals:staff_order_lookup' %}" id="scanLookupForm" class="rt-scan-form">
+    <form method="post" action="{% url 'rentals:staff_order_lookup' %}" id="scanLookupForm" class="rt-scan-form">
+      {% csrf_token %}
       <div class="rt-scan-input-row">
         <input type="text"
                id="scanOrderInput"

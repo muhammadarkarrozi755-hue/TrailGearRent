@@ -145,7 +145,8 @@
               </div>
             </div>
 
-            <form class="adm-filters" method="get" action="{% url 'accounts:cashier_customers' %}">
+            <form class="adm-filters" method="post" action="{% url 'accounts:cashier_customers' %}">
+              {% csrf_token %}
               <div class="adm-field grow">
                 <label for="cq">Cari</label>
                 <input type="text" id="cq" name="q" value="{{ query }}"
@@ -158,9 +159,9 @@
 
             <div class="panel-body" style="padding:14px 20px 0">
               <div class="dash-tabs">
-                <a class="{% if tab == 'all' %}active{% endif %}" href="?tab=all{% if query %}&q={{ query|urlencode }}{% endif %}">Semua Pelanggan</a>
-                <a class="{% if tab == 'active' %}active{% endif %}" href="?tab=active{% if query %}&q={{ query|urlencode }}{% endif %}">Sedang Menyewa</a>
-                <a class="{% if tab == 'overdue' %}active{% endif %}" href="?tab=overdue{% if query %}&q={{ query|urlencode }}{% endif %}">Pernah Terlambat</a>
+                <a class="{% if tab == 'all' %}active{% endif %}" href="?tab=all">Semua Pelanggan</a>
+                <a class="{% if tab == 'active' %}active{% endif %}" href="?tab=active">Sedang Menyewa</a>
+                <a class="{% if tab == 'overdue' %}active{% endif %}" href="?tab=overdue">Pernah Terlambat</a>
               </div>
             </div>
 

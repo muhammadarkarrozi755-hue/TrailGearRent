@@ -440,6 +440,26 @@ def _deduct_stock(order: RentalOrder, actor=None):
         )
 
 
+def _schedule_proof_cleanup(order: RentalOrder) -> list[str]:
+    """Kosongkan bukti bayar & jadwalkan hapus berkas fisik setelah transaksi commit."""
+    proof = getattr(order, "payment_proof", None)
+    name = proof.name if proof else ""
+    storage = proof.storage if proof and name else None
+    if not name and order.payment_proof_uploaded_at is None:
+        return []
+    if storage and name:
+        def _delete(st=storage, fn=name):
+            try:
+                st.delete(fn)
+            except Exception:  # pragma: no cover
+                pass
+
+        transaction.on_commit(_delete)
+    order.payment_proof = ""
+    order.payment_proof_uploaded_at = None
+    return ["payment_proof", "payment_proof_uploaded_at"]
+
+
 def _restore_stock(order: RentalOrder, actor=None):
     for item in order.items.select_related("product"):
         product = Product.objects.select_for_update().get(pk=item.product_id)
@@ -517,6 +537,8 @@ def set_order_status(order: RentalOrder, new_status: str, actor=None) -> RentalO
 
         order.status = new_status
         update_fields = ["status", "stock_deducted", "updated_at"]
+        if new_status == RentalOrder.Status.DIBATALKAN:
+            update_fields.extend(_schedule_proof_cleanup(order))
         if order.apply_id_card_redaction():
             update_fields.extend(
                 ["id_card_number", "id_card_hash", "id_card_last4", "id_card_masked_at"]
@@ -762,6 +784,7 @@ def cancel_order_by_customer(order: RentalOrder, actor) -> RentalOrder:
 
         order.status = RentalOrder.Status.DIBATALKAN
         update_fields = ["status", "stock_deducted", "updated_at"]
+        update_fields.extend(_schedule_proof_cleanup(order))
         if order.apply_id_card_redaction():
             update_fields.extend(
                 ["id_card_number", "id_card_hash", "id_card_last4", "id_card_masked_at"]

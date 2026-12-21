@@ -1351,23 +1351,23 @@ class CashierCustomersPageTests(TestCase):
 
     def test_search_by_nik_and_phone(self):
         self.client.force_login(self.cashier)
-        response = self.client.get(
+        response = self.client.post(
             reverse("accounts:cashier_customers"), {"q": "3301234567890002"}
         )
         self.assertContains(response, "pelanggan_b")
         self.assertNotContains(response, "pelanggan_a")
 
-        response = self.client.get(
+        response = self.client.post(
             reverse("accounts:cashier_customers"), {"q": "081200000001"}
         )
         self.assertContains(response, "pelanggan_a")
         self.assertNotContains(response, "pelanggan_b")
 
-        resp_last4 = self.client.get(
+        resp_last4 = self.client.post(
             reverse("accounts:cashier_customers"), {"q": "0002"}
         )
         self.assertContains(resp_last4, "pelanggan_b")
-        resp_62 = self.client.get(
+        resp_62 = self.client.post(
             reverse("accounts:cashier_customers"), {"q": "+6281200000001"}
         )
         self.assertContains(resp_62, "pelanggan_a")

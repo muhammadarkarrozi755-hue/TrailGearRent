@@ -703,6 +703,9 @@ FAKE_TEXT = b"<?php system($_GET['cmd']); ?>"
 class PaymentProofTests(RentalTestBase):
     def setUp(self):
         super().setUp()
+        from django.core.cache import cache
+
+        cache.clear()
         self.media_root = tempfile.mkdtemp(prefix="tg-proof-")
         self.media_override = override_settings(MEDIA_ROOT=self.media_root)
         self.media_override.enable()
@@ -1061,7 +1064,8 @@ class ReturnInspectionTests(RentalTestBase):
         response = self.client.get(self.inspection_url(order))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Terlambat 3 hari")
-        self.assertContains(response, order.id_card_number)
+        self.assertContains(response, order.masked_id_card_number)
+        self.assertNotContains(response, order.id_card_number)
         self.assertContains(response, order.phone_number)
 
     # ---- mutasi stok per kondisi --------------------------------------
@@ -1427,7 +1431,7 @@ class StaffOrderLookupTests(RentalTestBase):
 
     def test_lookup_by_exact_code_redirects_to_order_detail(self):
         self.client.force_login(self.cashier)
-        res = self.client.get(
+        res = self.client.post(
             reverse("rentals:staff_order_lookup"), {"q": self.order.order_code}
         )
         self.assertRedirects(
@@ -1437,9 +1441,10 @@ class StaffOrderLookupTests(RentalTestBase):
     def test_lookup_extracts_code_from_qr_url(self):
         self.client.force_login(self.cashier)
         qr_payload = f"https://trailgearrent.com/orders/{self.order.order_code}/"
-        res = self.client.get(
+        res = self.client.post(
             reverse("rentals:staff_order_lookup"),
-            {"q": qr_payload, "format": "json"},
+            {"q": qr_payload},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(res.status_code, 200)
         data = res.json()
@@ -1450,9 +1455,10 @@ class StaffOrderLookupTests(RentalTestBase):
 
     def test_lookup_by_nik_16_digits(self):
         self.client.force_login(self.cashier)
-        res = self.client.get(
+        res = self.client.post(
             reverse("rentals:staff_order_lookup"),
-            {"q": "3301234567890099", "format": "json"},
+            {"q": "3301234567890099"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(res.status_code, 200)
         data = res.json()
@@ -1471,22 +1477,23 @@ class StaffOrderLookupTests(RentalTestBase):
 
     def test_lookup_not_found_returns_404_json(self):
         self.client.force_login(self.cashier)
-        res = self.client.get(
+        res = self.client.post(
             reverse("rentals:staff_order_lookup"),
-            {"q": "TG-99999999-ZZZZ", "format": "json"},
+            {"q": "TG-99999999-ZZZZ"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(res.status_code, 404)
         self.assertFalse(res.json()["ok"])
 
     def test_customer_and_anonymous_blocked_from_lookup(self):
-        res_anon = self.client.get(
+        res_anon = self.client.post(
             reverse("rentals:staff_order_lookup"), {"q": self.order.order_code}
         )
         self.assertEqual(res_anon.status_code, 302)
         self.assertIn("/login/", res_anon.url)
 
         self.client.force_login(self.customer)
-        res_cust = self.client.get(
+        res_cust = self.client.post(
             reverse("rentals:staff_order_lookup"), {"q": self.order.order_code}
         )
         self.assertEqual(res_cust.status_code, 403)
@@ -1742,12 +1749,13 @@ class PiiEncryptionAndMaskingTests(RentalTestBase):
         self.assertNotIn("0001", raw_after)
 
         self.client.force_login(self.cashier)
-        res_lookup = self.client.get(
+        res_lookup = self.client.post(
             reverse("rentals:staff_order_lookup"),
-            {"q": "3301234567890001", "format": "json"},
+            {"q": "3301234567890001"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(res_lookup.status_code, 404)
-        res_cust = self.client.get(
+        res_cust = self.client.post(
             reverse("accounts:cashier_customers"), {"q": "0001"}
         )
         self.assertContains(res_cust, self.customer.username)
@@ -2561,6 +2569,193 @@ class P2AppRentalsHardeningTests(RentalTestBase):
                     }
                 },
             )
+
+
+class P2AppProofAndPrivacyTests(RentalTestBase):
+    """Pengujian P2-App Task 5: upload/PDF/sandbox bukti bayar & privasi NIK (AUD-M13, AUD-M14)."""
+
+    def setUp(self):
+        super().setUp()
+        from django.core.cache import cache
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.media_root = tempfile.mkdtemp(prefix="tg-m13-")
+        self.media_override = override_settings(MEDIA_ROOT=self.media_root)
+        self.media_override.enable()
+        self.addCleanup(self.media_override.disable)
+        self.addCleanup(shutil.rmtree, self.media_root, True)
+
+    def test_aud_m13_pdf_javascript_rejected_proof_served_sandboxed_and_cancel_cleans_file(self):
+        import os
+        from django.conf import settings
+        from django.core.exceptions import ValidationError
+        from .validators import validate_payment_proof
+
+        # 1) PDF berisi token aktif (/JavaScript, /OpenAction, /AA, /Launch) ditolak
+        for token in (b"/JavaScript", b"/JS", b"/OpenAction", b"/AA", b"/Launch"):
+            bad_pdf = SimpleUploadedFile(
+                "evil.pdf",
+                b"%PDF-1.4\n1 0 obj << " + token + b" (alert(1)) >>\n%%EOF",
+            )
+            with self.assertRaises(ValidationError, msg=f"Token {token!r} harus ditolak"):
+                validate_payment_proof(bad_pdf)
+
+        # 2) Valid bukti dilayani no-store + Content-Security-Policy: default-src 'none'; sandbox
+        order = self.make_order(quantity=1)
+        self.client.force_login(self.customer)
+        r_up = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("bukti.png", PNG_BYTES),
+            },
+        )
+        self.assertEqual(r_up.status_code, 302)
+        order.refresh_from_db()
+        proof_path = order.payment_proof.path
+        self.assertTrue(os.path.isfile(proof_path))
+
+        r_file = self.client.get(
+            reverse("rentals:payment_proof", args=[order.order_code])
+        )
+        self.assertEqual(r_file.status_code, 200)
+        self.assertIn("no-store", r_file.get("Cache-Control", ""))
+        self.assertEqual(
+            r_file.get("Content-Security-Policy", ""),
+            "default-src 'none'; sandbox",
+        )
+        self.assertEqual(r_file.get("X-Content-Type-Options", ""), "nosniff")
+        r_file.close()
+
+        # 3) Pembatalan pelanggan menghapus file fisik bukti pembayaran setelah commit
+        with self.captureOnCommitCallbacks(execute=True):
+            r_cancel = self.client.post(
+                reverse("rentals:customer_cancel_order", args=[order.order_code])
+            )
+        self.assertEqual(r_cancel.status_code, 302)
+        order.refresh_from_db()
+        self.assertFalse(order.has_payment_proof())
+        self.assertFalse(os.path.exists(proof_path))
+
+        # 4) Pembatalan staf via service juga menghapus file bukti
+        order2 = self.make_order(quantity=1)
+        self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order2.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("bukti2.png", PNG_BYTES),
+            },
+        )
+        order2.refresh_from_db()
+        proof_path2 = order2.payment_proof.path
+        self.assertTrue(os.path.isfile(proof_path2))
+        with self.captureOnCommitCallbacks(execute=True):
+            services.set_order_status(
+                order2, RentalOrder.Status.DIBATALKAN, actor=self.cashier
+            )
+        order2.refresh_from_db()
+        self.assertFalse(order2.has_payment_proof())
+        self.assertFalse(os.path.exists(proof_path2))
+
+        # 5) Switch ke CASH tanpa file tidak menulis PAYMENT_PROOF_UPLOADED size=0
+        order_cash = self.make_order(quantity=1)
+        before_cnt = SecurityEvent.objects.filter(
+            event_type=SecurityEvent.PAYMENT_PROOF_UPLOADED
+        ).count()
+        self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order_cash.order_code]),
+            {"payment_method": "CASH"},
+        )
+        after_cnt = SecurityEvent.objects.filter(
+            event_type=SecurityEvent.PAYMENT_PROOF_UPLOADED
+        ).count()
+        self.assertEqual(before_cnt, after_cnt)
+
+        # 6) Rate limit unggah bukti pembayaran (HTTP 429 saat melebihi batas)
+        order3 = self.make_order(quantity=1)
+        for _ in range(getattr(settings, "RATE_LIMIT_UPLOAD_ATTEMPTS", 10)):
+            r_ok = self.client.post(
+                reverse("rentals:upload_payment_proof", args=[order3.order_code]),
+                {
+                    "payment_method": "TRANSFER_BCA",
+                    "payment_proof": SimpleUploadedFile("rl.png", PNG_BYTES),
+                },
+            )
+            self.assertIn(r_ok.status_code, (302, 429))
+        r_429 = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order3.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("rl_over.png", PNG_BYTES),
+            },
+        )
+        self.assertEqual(r_429.status_code, 429)
+
+    def test_aud_m14_lookup_is_post_only_pii_pages_never_cache_and_return_inspection_masks_nik(self):
+        # Siapkan order dengan NIK unik + order pelanggan kedua untuk memastikan GET ?q tidak memfilter
+        other_user = User.objects.create_user(
+            username="lain_m14", email="lain_m14@example.com", password="ValidPass#2026"
+        )
+        assign_role(other_user, ROLE_CUSTOMER)
+        order_other = self.make_order(quantity=1, user=other_user)
+        order = self.make_order(quantity=1, user=self.customer)
+        order.pickup_plan_date = date.today()
+        order.return_plan_date = date.today() + timedelta(days=2)
+        order.save(update_fields=["pickup_plan_date", "return_plan_date"])
+        services.set_order_status(order, RentalOrder.Status.DIKONFIRMASI, actor=self.cashier)
+        services.set_order_status(order, RentalOrder.Status.DIAMBIL, actor=self.cashier)
+
+        # 1) staff_order_lookup wajib POST (GET -> 405)
+        self.client.force_login(self.cashier)
+        r_get = self.client.get(
+            reverse("rentals:staff_order_lookup"), {"q": "3301234567890001"}
+        )
+        self.assertEqual(r_get.status_code, 405)
+
+        r_post = self.client.post(
+            reverse("rentals:staff_order_lookup"),
+            {"q": "3301234567890001"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(r_post.status_code, 200)
+        payload = r_post.json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["order_code"], order.order_code)
+        self.assertEqual(payload["id_card_number"], "3301********0001")
+
+        # 2) Halaman return inspection menyamarkan NIK (tidak menampilkan 16 digit mentah)
+        r_ret = self.client.get(
+            reverse("rentals:return_inspection", args=[order.order_code])
+        )
+        self.assertEqual(r_ret.status_code, 200)
+        self.assertContains(r_ret, "3301********0001")
+        self.assertNotContains(r_ret, "3301234567890001")
+
+        # 3) cashier_customers POST form & mengabaikan ?q= pada GET
+        r_cust_get = self.client.get(
+            reverse("accounts:cashier_customers"), {"q": "3301234567890001"}
+        )
+        self.assertEqual(r_cust_get.status_code, 200)
+        self.assertIn("no-store", r_cust_get.get("Cache-Control", ""))
+        self.assertContains(r_cust_get, 'method="post"')
+        self.assertContains(r_cust_get, other_user.username)
+        self.assertNotContains(r_cust_get, f"?tab=active&q=")
+
+        # 4) Halaman PII memakai Cache-Control: no-store
+        self.client.force_login(self.customer)
+        cart, _ = Cart.objects.get_or_create(user=self.customer)
+        services.add_item_to_cart(cart, self.product2, start_date=TOMORROW, duration_days=1, quantity=1)
+        for url in (
+            reverse("rentals:order_detail", args=[order.order_code]),
+            reverse("rentals:checkout"),
+            reverse("accounts:dashboard"),
+            reverse("accounts:transaction_list"),
+        ):
+            r_page = self.client.get(url)
+            self.assertEqual(r_page.status_code, 200, url)
+            self.assertIn("no-store", r_page.get("Cache-Control", ""), url)
+        _ = order_other
 
 
 

@@ -350,6 +350,7 @@ def logout_view(request):
 
 
 @login_required
+@never_cache
 def dashboard(request):
     events = SecurityEvent.objects.filter(user=request.user).order_by("-timestamp")[:10]
     return render(
@@ -1938,6 +1939,7 @@ def cashier_dashboard(request):
 
 
 @role_required(ROLE_CASHIER, ROLE_ADMIN)
+@never_cache
 def cashier_customers(request):
     """Daftar pelanggan penyewa + riwayat kepatuhan (khusus kasir/admin)."""
     from django.db.models import Prefetch
@@ -1945,8 +1947,12 @@ def cashier_customers(request):
 
     from rentals.models import RentalOrder
 
-    query = (request.GET.get("q") or "").strip()[:80]
-    tab = request.GET.get("tab") or "all"
+    query = (
+        (request.POST.get("q") or "").strip()[:80]
+        if request.method == "POST"
+        else ""
+    )
+    tab = request.POST.get("tab") or request.GET.get("tab") or "all"
 
     order_qs = RentalOrder.objects.select_related("user").order_by("-created_at")
     customers = User.objects.filter(rental_orders__isnull=False)
@@ -2097,6 +2103,7 @@ def settings_view(request):
 
 
 @login_required
+@never_cache
 def transaction_list(request):
     """Halaman Transaksi: riwayat booking sewa milik user yang login."""
     from rentals.models import RentalOrder

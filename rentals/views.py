@@ -4,18 +4,21 @@ import os
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Count
-from django.http import FileResponse, Http404, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
+from accounts import ratelimit
 from accounts.models import SecurityEvent
 from accounts.permissions import role_required
 from accounts.roles import ROLE_ADMIN, ROLE_CASHIER, has_role
@@ -228,6 +231,7 @@ def remove_from_cart(request, item_id):
 # Checkout & pesanan
 # ---------------------------------------------------------------------------
 @login_required
+@never_cache
 def checkout(request):
     cart = services.get_cart(request, create=False)
     items = list(cart.items.select_related("product")) if cart else []
@@ -333,6 +337,7 @@ def _order_detail_context(request, order: RentalOrder, proof_form=None) -> dict:
 
 
 @login_required
+@never_cache
 def order_detail(request, order_code):
     order = get_object_or_404(
         RentalOrder.objects.select_related("user").prefetch_related(
@@ -371,7 +376,23 @@ def _safe_delete_storage(storage, name: str) -> None:
 @require_POST
 def upload_payment_proof(request, order_code):
     """Unggah / ganti bukti transfer secara atomik dengan select_for_update & on_commit (AUD-H09)."""
+    ip = ratelimit.client_ip(request)
+    if ratelimit.upload_proof_blocked(request.user.pk, ip):
+        log_event(
+            request,
+            SecurityEvent.PAYMENT_PROOF_REJECTED,
+            SecurityEvent.STATUS_BLOCKED,
+            user=request.user,
+            description=f"order={order_code} reason=rate_limit",
+        )
+        return HttpResponse(
+            "Terlalu banyak percobaan unggah bukti pembayaran. Coba lagi nanti.",
+            status=429,
+        )
+    ratelimit.upload_proof_bump(request.user.pk, ip)
+
     denied_order_code = None
+    uploaded_file_present = False
     with transaction.atomic():
         order = get_object_or_404(
             RentalOrder.objects.select_for_update(), order_code=order_code
@@ -421,29 +442,29 @@ def upload_payment_proof(request, order_code):
                     status=400,
                 )
 
+            uploaded_new_file = bool(request.FILES.get("payment_proof"))
             order = form.save(commit=False)
-            order.payment_proof_uploaded_at = timezone.now()
+            update_fields = ["payment_method", "updated_at"]
+            if uploaded_new_file:
+                order.payment_proof_uploaded_at = timezone.now()
+                update_fields.extend(["payment_proof", "payment_proof_uploaded_at"])
             try:
-                order.save(
-                    update_fields=[
-                        "payment_method",
-                        "payment_proof",
-                        "payment_proof_uploaded_at",
-                        "updated_at",
-                    ]
-                )
+                order.save(update_fields=update_fields)
                 new_name = order.payment_proof.name if order.payment_proof else ""
                 storage = order.payment_proof.storage if order.payment_proof else None
-                log_event(
-                    request,
-                    SecurityEvent.PAYMENT_PROOF_UPLOADED,
-                    SecurityEvent.STATUS_SUCCESS,
-                    user=request.user,
-                    description=(
-                        f"order={order.order_code} method={order.payment_method} "
-                        f"ext={order.payment_proof_ext} size={_proof_size(order)}"
-                    ),
-                )
+                new_size = _proof_size(order)
+                uploaded_file_present = bool(uploaded_new_file and new_name and new_size > 0)
+                if uploaded_file_present:
+                    log_event(
+                        request,
+                        SecurityEvent.PAYMENT_PROOF_UPLOADED,
+                        SecurityEvent.STATUS_SUCCESS,
+                        user=request.user,
+                        description=(
+                            f"order={order.order_code} method={order.payment_method} "
+                            f"ext={order.payment_proof_ext} size={new_size}"
+                        ),
+                    )
             except Exception:
                 current_proof = order.payment_proof
                 current_name = current_proof.name if current_proof else ""
@@ -473,14 +494,21 @@ def upload_payment_proof(request, order_code):
         )
         raise PermissionDenied("Anda tidak berhak mengunggah bukti untuk pesanan ini.")
 
-    messages.success(
-        request,
-        "Bukti pembayaran berhasil diunggah. Menunggu verifikasi kasir.",
-    )
+    if uploaded_file_present:
+        messages.success(
+            request,
+            "Bukti pembayaran berhasil diunggah. Menunggu verifikasi kasir.",
+        )
+    else:
+        messages.info(
+            request,
+            "Metode pembayaran diperbarui menjadi Tunai di Kasir.",
+        )
     return redirect("rentals:order_detail", order_code=order.order_code)
 
 
 @login_required
+@never_cache
 def payment_proof_file(request, order_code):
     """Sajikan berkas bukti bayar secara terotorisasi (bukan URL media publik)."""
     order = get_object_or_404(RentalOrder, order_code=order_code)
@@ -502,7 +530,15 @@ def payment_proof_file(request, order_code):
     except (ValueError, NotImplementedError):
         raise Http404("Berkas tidak tersedia.")
 
-    if not os.path.isfile(path):
+    media_root = os.path.realpath(str(settings.MEDIA_ROOT))
+    real_path = os.path.realpath(path)
+    try:
+        if os.path.commonpath([media_root, real_path]) != media_root:
+            raise Http404("Berkas tidak valid.")
+    except ValueError:
+        raise Http404("Berkas tidak valid.")
+
+    if not os.path.isfile(real_path):
         raise Http404("Berkas tidak ditemukan.")
 
     content_types = {
@@ -514,11 +550,12 @@ def payment_proof_file(request, order_code):
     }
     ext = order.payment_proof_ext
     response = FileResponse(
-        open(path, "rb"),
+        open(real_path, "rb"),
         content_type=content_types.get(ext, "application/octet-stream"),
         as_attachment=(ext == ".pdf"),
         filename=f"bukti-{order.order_code}{ext}",
     )
+    response["Content-Security-Policy"] = "default-src 'none'; sandbox"
     response["X-Content-Type-Options"] = "nosniff"
     return response
 
@@ -600,11 +637,13 @@ def staff_order_list(request):
 
 
 @role_required(ROLE_CASHIER, ROLE_ADMIN)
+@require_POST
+@never_cache
 def staff_order_lookup(request):
-    """Pencarian cepat / scan kode booking & NIK untuk Kasir/Admin."""
+    """Pencarian cepat / scan kode booking & NIK untuk Kasir/Admin (POST + CSRF)."""
     import re
 
-    raw_q = (request.GET.get("q") or request.POST.get("q") or "").strip()[:120]
+    raw_q = (request.POST.get("q") or "").strip()[:120]
     if not raw_q:
         if _wants_json(request):
             return JsonResponse(

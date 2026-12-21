@@ -38,7 +38,7 @@
         <div class="rt-card-body">
           <div class="rt-meta-grid">
             <div><div class="k">Nama Pelanggan</div><div class="v">{{ order.full_name }}</div></div>
-            <div><div class="k">NIK KTP</div><div class="v">{{ order.id_card_number }}</div></div>
+            <div><div class="k">NIK KTP</div><div class="v">{{ order.masked_id_card_number }}</div></div>
             <div><div class="k">No. HP / WhatsApp</div><div class="v">{{ order.phone_number }}</div></div>
             <div><div class="k">Tanggal Ambil</div><div class="v">{{ order.pickup_plan_date|date:"d M Y" }}</div></div>
             <div><div class="k">Rencana Kembali</div><div class="v">{{ order.return_plan_date|date:"d M Y" }}</div></div>
