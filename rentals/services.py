@@ -445,7 +445,7 @@ def _schedule_proof_cleanup(order: RentalOrder) -> list[str]:
     proof = getattr(order, "payment_proof", None)
     name = proof.name if proof else ""
     storage = proof.storage if proof and name else None
-    if not name and order.payment_proof_uploaded_at is None:
+    if not name and order.payment_proof_uploaded_at is None and not order.payment_proof_sha256:
         return []
     if storage and name:
         def _delete(st=storage, fn=name):
@@ -457,7 +457,8 @@ def _schedule_proof_cleanup(order: RentalOrder) -> list[str]:
         transaction.on_commit(_delete)
     order.payment_proof = ""
     order.payment_proof_uploaded_at = None
-    return ["payment_proof", "payment_proof_uploaded_at"]
+    order.payment_proof_sha256 = ""
+    return ["payment_proof", "payment_proof_uploaded_at", "payment_proof_sha256"]
 
 
 def _restore_stock(order: RentalOrder, actor=None):
@@ -831,6 +832,7 @@ def reject_payment_proof(order: RentalOrder, actor, reason: str = "") -> RentalO
 
         order.payment_proof = ""
         order.payment_proof_uploaded_at = None
+        order.payment_proof_sha256 = ""
         if clean_reason:
             prefix = f"[Bukti ditolak: {clean_reason}]"
             order.return_notes = prefix
@@ -838,6 +840,7 @@ def reject_payment_proof(order: RentalOrder, actor, reason: str = "") -> RentalO
                 update_fields=[
                     "payment_proof",
                     "payment_proof_uploaded_at",
+                    "payment_proof_sha256",
                     "return_notes",
                     "updated_at",
                 ]
@@ -847,6 +850,7 @@ def reject_payment_proof(order: RentalOrder, actor, reason: str = "") -> RentalO
                 update_fields=[
                     "payment_proof",
                     "payment_proof_uploaded_at",
+                    "payment_proof_sha256",
                     "updated_at",
                 ]
             )

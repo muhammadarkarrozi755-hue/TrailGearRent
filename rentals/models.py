@@ -296,6 +296,13 @@ class RentalOrder(models.Model):
         blank=True,
         verbose_name="Waktu Unggah Bukti",
     )
+    payment_proof_sha256 = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        db_index=True,
+        verbose_name="SHA-256 Bukti Pembayaran",
+    )
 
     # ---- Hasil pemeriksaan pengembalian --------------------------------
     actual_return_date = models.DateField(
@@ -351,6 +358,34 @@ class RentalOrder(models.Model):
         indexes = [
             models.Index(fields=["status", "-created_at"], name="idx_order_status"),
             models.Index(fields=["user", "-created_at"], name="idx_order_user"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(return_plan_date__gte=models.F("pickup_plan_date")),
+                name="ck_order_return_after_pickup",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(total_fine__gte=0),
+                name="ck_order_total_fine_nonneg",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(damage_fine__gte=0),
+                name="ck_order_damage_fine_nonneg",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(overdue_fine__gte=0),
+                name="ck_order_overdue_fine_nonneg",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(grand_total__gte=0),
+                name="ck_order_grand_total_nonneg",
+            ),
+            models.UniqueConstraint(
+                fields=["payment_proof_sha256"],
+                condition=~models.Q(payment_proof_sha256="")
+                & ~models.Q(status="DIBATALKAN"),
+                name="uq_order_active_proof_sha256",
+            ),
         ]
 
     def __str__(self):

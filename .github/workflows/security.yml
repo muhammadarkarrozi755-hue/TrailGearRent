@@ -1,0 +1,150 @@
+# Gate keamanan otomatis TrailGear Rent (GitHub Actions).
+#
+# Tiga job:
+#   1. deploy-checks -> pastikan profil produksi fail-closed lolos check --deploy
+#   2. tests         -> jalankan seluruh test suite di PostgreSQL 18
+#   3. supply-chain  -> audit CVE dependensi, pola kode (bandit), dan secret (gitleaks)
+
+name: security
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**", "security/**"]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy-checks:
+    name: Django deploy checks (profil produksi)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Verifikasi sinkronisasi migrasi
+        env:
+          DJANGO_SKIP_DOTENV: "1"
+          DJANGO_DEBUG: "False"
+          DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4
+          FIELD_ENCRYPTION_KEYS: k1:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
+          FIELD_HASH_PEPPER: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+          DJANGO_ALLOWED_HOSTS: trailgear.example
+        run: python manage.py makemigrations --check --dry-run
+
+      - name: manage.py check --deploy
+        env:
+          DJANGO_SKIP_DOTENV: "1"
+          DJANGO_DEBUG: "False"
+          DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4
+          FIELD_ENCRYPTION_KEYS: k1:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
+          FIELD_HASH_PEPPER: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+          DJANGO_ALLOWED_HOSTS: trailgear.example
+          DJANGO_BEHIND_PROXY: "True"
+          DJANGO_TRUSTED_PROXY_IPS: 10.0.0.0/8
+          DJANGO_CSRF_TRUSTED_ORIGINS: https://trailgear.example
+          DJANGO_SECURE_HSTS_PRELOAD: "True"
+          DB_SSLMODE: require
+        run: python manage.py check --deploy --fail-level WARNING
+
+  tests:
+    name: Test suite (PostgreSQL 18)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: tg_ci
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tg_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DJANGO_SKIP_DOTENV: "1"
+      DJANGO_DEBUG: "False"
+      DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4
+      FIELD_ENCRYPTION_KEYS: k1:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
+      FIELD_HASH_PEPPER: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      DJANGO_ALLOWED_HOSTS: 127.0.0.1,localhost,testserver
+      DJANGO_SECURE_COOKIES: "False"
+      DJANGO_SECURE_SSL_REDIRECT: "False"
+      DJANGO_SECURE_HSTS_SECONDS: "0"
+      DJANGO_CACHE_BACKEND: file
+      DB_NAME: tg_ci
+      DB_USER: postgres
+      DB_PASSWORD: ci_postgres_password
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_SSLMODE: disable
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Siapkan role least-privilege tg_user untuk test hardening DB
+        run: |
+          python -c "
+          import psycopg
+          with psycopg.connect('host=127.0.0.1 port=5432 dbname=tg_ci user=postgres password=ci_postgres_password', autocommit=True) as conn:
+              conn.execute(\"DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tg_user') THEN CREATE ROLE tg_user LOGIN PASSWORD 'ci_tg_user_pass' NOCREATEDB NOSUPERUSER NOCREATEROLE; END IF; END \$\$;\")
+          "
+
+      - name: Jalankan test suite PostgreSQL 18
+        run: python manage.py test accounts catalog rentals --noinput -v 2
+
+  supply-chain:
+    name: Supply chain (pip-audit, bandit, gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install scanner
+        run: pip install -r requirements.txt pip-audit bandit
+
+      - name: pip-audit (CVE dependensi)
+        run: pip-audit -r requirements.txt --strict
+
+      - name: bandit (pola berbahaya, medium ke atas)
+        run: |
+          bandit -r accounts catalog rentals config \
+            --exclude "*/tests*.py,*/migrations/*,*/management/*" \
+            -ll -q
+
+      - name: gitleaks (rahasia di working tree)
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
+            detect --source /repo --no-git --redact --verbose

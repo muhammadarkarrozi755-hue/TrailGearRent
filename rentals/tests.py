@@ -2769,5 +2769,169 @@ class P2AppProofAndPrivacyTests(RentalTestBase):
         _ = order_other
 
 
+class DbConstraintsAndProofSha256Tests(RentalTestBase):
+    """Pengujian DB CHECK constraints, anti-reuse SHA-256 bukti pembayaran, dan CI workflow."""
+
+    def setUp(self):
+        super().setUp()
+        from django.core.cache import cache
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.media_root = tempfile.mkdtemp(prefix="tg-sha256-")
+        self.media_override = override_settings(MEDIA_ROOT=self.media_root)
+        self.media_override.enable()
+        self.addCleanup(self.media_override.disable)
+        self.addCleanup(shutil.rmtree, self.media_root, True)
+
+    def test_product_check_constraints_enforce_stock_and_price_bounds(self):
+        from django.db import IntegrityError, transaction
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Product.objects.filter(pk=self.product.pk).update(available_stock=99)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Product.objects.filter(pk=self.product.pk).update(available_stock=-1)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Product.objects.filter(pk=self.product.pk).update(total_stock=-1)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Product.objects.filter(pk=self.product.pk).update(price_per_day=-1)
+
+    def test_order_check_constraints_enforce_date_and_fine_bounds(self):
+        from django.db import IntegrityError, transaction
+
+        order = self.make_order(quantity=1)
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                RentalOrder.objects.filter(pk=order.pk).update(
+                    return_plan_date=order.pickup_plan_date - timedelta(days=1)
+                )
+
+        for field in ("total_fine", "damage_fine", "overdue_fine", "grand_total"):
+            with self.subTest(field=field):
+                with self.assertRaises(IntegrityError):
+                    with transaction.atomic():
+                        RentalOrder.objects.filter(pk=order.pk).update(**{field: -100})
+
+    def test_payment_proof_sha256_blocks_cross_order_reuse_and_clears_on_cancel_or_reject(self):
+        import hashlib
+        from django.db import IntegrityError, transaction
+
+        proof_bytes = PNG_BYTES + b"-unique-receipt-01"
+        expected_hash = hashlib.sha256(proof_bytes).hexdigest()
+
+        order1 = self.make_order(quantity=1)
+        order2 = self.make_order(quantity=1)
+        order3 = self.make_order(quantity=1)
+
+        self.client.force_login(self.customer)
+
+        # 1) Upload pertama berhasil dan menyimpan SHA-256
+        r1 = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order1.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("bukti1.png", proof_bytes),
+            },
+        )
+        self.assertEqual(r1.status_code, 302)
+        order1.refresh_from_db()
+        self.assertEqual(order1.payment_proof_sha256, expected_hash)
+
+        # 2) Unggah ulang file yang sama pada pesanan yang SAMA diizinkan
+        r1_re = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order1.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("bukti1b.png", proof_bytes),
+            },
+        )
+        self.assertEqual(r1_re.status_code, 302)
+
+        # 3) Unggah file yang sama pada pesanan BERBEDA ditolak (400 + audit log)
+        r_dup = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order2.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("dup.png", proof_bytes),
+            },
+        )
+        self.assertEqual(r_dup.status_code, 400)
+        order2.refresh_from_db()
+        self.assertFalse(order2.has_payment_proof())
+        self.assertEqual(order2.payment_proof_sha256, "")
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=self.customer,
+                event_type=SecurityEvent.PAYMENT_PROOF_REJECTED,
+                status=SecurityEvent.STATUS_BLOCKED,
+                description__contains="alasan=duplikat",
+            ).exists()
+        )
+
+        # 4) Constraint unik DB mencegah dua pesanan aktif memiliki hash sama
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                RentalOrder.objects.filter(pk=order2.pk).update(
+                    payment_proof_sha256=expected_hash
+                )
+
+        # 5) Penolakan bukti mengosongkan hash -> boleh dipakai ulang di order2
+        services.reject_payment_proof(order1, actor=self.cashier, reason="Buram")
+        order1.refresh_from_db()
+        self.assertEqual(order1.payment_proof_sha256, "")
+        r2_ok = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order2.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("bukti2.png", proof_bytes),
+            },
+        )
+        self.assertEqual(r2_ok.status_code, 302)
+        order2.refresh_from_db()
+        self.assertEqual(order2.payment_proof_sha256, expected_hash)
+
+        # 6) Pembatalan pesanan mengosongkan hash -> boleh dipakai ulang di order3
+        with self.captureOnCommitCallbacks(execute=True):
+            services.set_order_status(
+                order2, RentalOrder.Status.DIBATALKAN, actor=self.cashier
+            )
+        order2.refresh_from_db()
+        self.assertEqual(order2.payment_proof_sha256, "")
+        r3_ok = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order3.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("bukti3.png", proof_bytes),
+            },
+        )
+        self.assertEqual(r3_ok.status_code, 302)
+
+    def test_security_workflow_yaml_exists_and_uses_repo_env(self):
+        from pathlib import Path
+        from django.conf import settings
+
+        wf = Path(settings.BASE_DIR) / ".github" / "workflows" / "security.yml"
+        self.assertTrue(wf.is_file())
+        content = wf.read_text(encoding="utf-8")
+        for needle in (
+            "check --deploy --fail-level WARNING",
+            "FIELD_ENCRYPTION_KEYS",
+            "FIELD_HASH_PEPPER",
+            "pip-audit",
+            "bandit",
+            "gitleaks",
+            "tg_user",
+        ):
+            self.assertIn(needle, content)
+        self.assertNotIn("DJANGO_ENV", content)
+
+
 
 

@@ -1,5 +1,6 @@
 """Views Modul Keranjang & Pemesanan Sewa (rentals)."""
 
+import hashlib
 import os
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
@@ -8,7 +9,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -372,6 +373,17 @@ def _safe_delete_storage(storage, name: str) -> None:
         pass
 
 
+def _file_sha256(uploaded_file) -> str:
+    digest = hashlib.sha256()
+    try:
+        uploaded_file.seek(0)
+        for chunk in uploaded_file.chunks():
+            digest.update(chunk)
+    finally:
+        uploaded_file.seek(0)
+    return digest.hexdigest()
+
+
 @login_required
 @require_POST
 def upload_payment_proof(request, order_code):
@@ -443,11 +455,45 @@ def upload_payment_proof(request, order_code):
                 )
 
             uploaded_new_file = bool(request.FILES.get("payment_proof"))
+            proof_sha256 = ""
+            if uploaded_new_file:
+                proof_sha256 = _file_sha256(request.FILES["payment_proof"])
+                duplicate_exists = (
+                    RentalOrder.objects.exclude(pk=order.pk)
+                    .exclude(status=RentalOrder.Status.DIBATALKAN)
+                    .filter(payment_proof_sha256=proof_sha256)
+                    .exists()
+                )
+                if duplicate_exists:
+                    log_event(
+                        request,
+                        SecurityEvent.PAYMENT_PROOF_REJECTED,
+                        SecurityEvent.STATUS_BLOCKED,
+                        user=request.user,
+                        description=(
+                            f"order={order.order_code} alasan=duplikat "
+                            f"sha256={proof_sha256[:16]}"
+                        ),
+                    )
+                    form.add_error(
+                        "payment_proof",
+                        "Berkas bukti pembayaran ini sudah pernah digunakan pada pesanan lain.",
+                    )
+                    return render(
+                        request,
+                        "rentals/order_detail.html",
+                        _order_detail_context(request, order, proof_form=form),
+                        status=400,
+                    )
+
             order = form.save(commit=False)
             update_fields = ["payment_method", "updated_at"]
             if uploaded_new_file:
                 order.payment_proof_uploaded_at = timezone.now()
-                update_fields.extend(["payment_proof", "payment_proof_uploaded_at"])
+                order.payment_proof_sha256 = proof_sha256
+                update_fields.extend(
+                    ["payment_proof", "payment_proof_uploaded_at", "payment_proof_sha256"]
+                )
             try:
                 order.save(update_fields=update_fields)
                 new_name = order.payment_proof.name if order.payment_proof else ""
@@ -465,6 +511,37 @@ def upload_payment_proof(request, order_code):
                             f"ext={order.payment_proof_ext} size={new_size}"
                         ),
                     )
+            except IntegrityError:
+                current_proof = order.payment_proof
+                current_name = current_proof.name if current_proof else ""
+                current_storage = current_proof.storage if current_proof else None
+                if (
+                    current_storage
+                    and getattr(current_proof, "_committed", False)
+                    and current_name
+                    and current_name != old_name
+                ):
+                    _safe_delete_storage(current_storage, current_name)
+                log_event(
+                    request,
+                    SecurityEvent.PAYMENT_PROOF_REJECTED,
+                    SecurityEvent.STATUS_BLOCKED,
+                    user=request.user,
+                    description=(
+                        f"order={order.order_code} alasan=duplikat "
+                        f"sha256={proof_sha256[:16]}"
+                    ),
+                )
+                form.add_error(
+                    "payment_proof",
+                    "Berkas bukti pembayaran ini sudah pernah digunakan pada pesanan lain.",
+                )
+                return render(
+                    request,
+                    "rentals/order_detail.html",
+                    _order_detail_context(request, order, proof_form=form),
+                    status=400,
+                )
             except Exception:
                 current_proof = order.payment_proof
                 current_name = current_proof.name if current_proof else ""
