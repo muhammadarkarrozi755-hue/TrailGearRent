@@ -6,6 +6,7 @@ from datetime import date
 from django import forms
 
 from .models import RentalOrder
+from .services import MAX_DAMAGE_FEE
 from .validators import validate_payment_proof
 
 NIK_RE = re.compile(r"^\d{16}$")
@@ -177,6 +178,7 @@ class ReturnInspectionForm(forms.Form):
             self.fields[f"damage_{item.pk}"] = forms.IntegerField(
                 label=f"Biaya kerusakan {item.product.name}",
                 min_value=0,
+                max_value=MAX_DAMAGE_FEE,
                 initial=0,
                 required=False,
             )

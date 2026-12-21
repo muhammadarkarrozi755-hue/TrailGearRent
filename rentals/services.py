@@ -11,7 +11,7 @@ supaya view tetap tipis dan konsisten:
 Tidak ada dependency eksternal: murni Django ORM + transaksi database.
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 from django.db import transaction
 from django.utils import timezone
@@ -23,6 +23,8 @@ from .models import Cart, CartItem, RentalOrder, RentalOrderItem
 
 MIN_DURATION = 1
 MAX_DURATION = 30
+MAX_BOOKING_ADVANCE_DAYS = 365
+MAX_DAMAGE_FEE = 100_000_000
 
 
 class CartError(Exception):
@@ -141,15 +143,24 @@ def get_cart(request, create: bool = True):
     return _session_cart(request, create=create)
 
 
+def _validate_start_date(start_date) -> None:
+    if start_date is None:
+        raise CartError("Tanggal pengambilan wajib diisi.")
+    today = date.today()
+    if start_date < today:
+        raise CartError("Tanggal pengambilan tidak boleh di masa lalu.")
+    if start_date > today + timedelta(days=MAX_BOOKING_ADVANCE_DAYS):
+        raise CartError(
+            f"Tanggal pengambilan maksimal {MAX_BOOKING_ADVANCE_DAYS} hari ke depan."
+        )
+
+
 def add_item_to_cart(cart: Cart, product: Product, *, start_date, duration_days, quantity) -> CartItem:
     """Tambah item ke keranjang; gabungkan bila slot (produk+tgl+durasi) sama."""
     if not product.is_active:
         raise CartError("Peralatan ini sedang tidak tersedia untuk disewa.")
 
-    if start_date is None:
-        raise CartError("Tanggal pengambilan wajib diisi.")
-    if start_date < date.today():
-        raise CartError("Tanggal pengambilan tidak boleh di masa lalu.")
+    _validate_start_date(start_date)
 
     try:
         duration_days = int(duration_days)
@@ -216,10 +227,7 @@ def update_cart_schedule(cart: Cart, start_date, duration_days) -> Cart:
     supaya unique constraint (cart, product, start_date, duration) tidak
     bentrok saat semua baris diubah ke slot yang sama.
     """
-    if start_date is None:
-        raise CartError("Tanggal ambil wajib diisi.")
-    if start_date < date.today():
-        raise CartError("Tanggal ambil tidak boleh di masa lalu.")
+    _validate_start_date(start_date)
     try:
         duration_days = int(duration_days)
     except (TypeError, ValueError):
@@ -393,7 +401,7 @@ STATUS_TRANSITIONS = {
         RentalOrder.Status.DIAMBIL,
         RentalOrder.Status.DIBATALKAN,
     },
-    RentalOrder.Status.DIAMBIL: {RentalOrder.Status.KEMBALI},
+    RentalOrder.Status.DIAMBIL: set(),
     RentalOrder.Status.KEMBALI: set(),
     RentalOrder.Status.DIBATALKAN: set(),
 }
@@ -466,16 +474,31 @@ def set_order_status(order: RentalOrder, new_status: str, actor=None) -> RentalO
             and getattr(actor, "is_authenticated", False)
             and order.user_id is not None
             and order.user_id == actor.pk
-            and new_status
-            in (
-                RentalOrder.Status.DIKONFIRMASI,
-                RentalOrder.Status.DIAMBIL,
-                RentalOrder.Status.KEMBALI,
+            and (
+                new_status
+                in (
+                    RentalOrder.Status.DIKONFIRMASI,
+                    RentalOrder.Status.DIAMBIL,
+                    RentalOrder.Status.KEMBALI,
+                )
+                or (
+                    new_status == RentalOrder.Status.DIBATALKAN
+                    and order.status
+                    in (
+                        RentalOrder.Status.DIKONFIRMASI,
+                        RentalOrder.Status.DIAMBIL,
+                    )
+                )
             )
         ):
             raise MakerCheckerViolationError(
                 "Pelanggaran Maker-Checker: Pembuat pesanan (Maker) tidak diizinkan "
-                "memverifikasi atau menyetujui pesanannya sendiri (Checker harus staf berbeda)."
+                "memverifikasi, menyetujui, atau membatalkan pesanan terkonfirmasi miliknya sendiri "
+                "(Checker harus staf berbeda)."
+            )
+        if new_status == RentalOrder.Status.KEMBALI:
+            raise OrderTransitionError(
+                "Pengembalian alat wajib diproses melalui pemeriksaan fisik (complete_return)."
             )
         allowed = STATUS_TRANSITIONS.get(order.status, set())
         if new_status not in allowed:
@@ -584,6 +607,10 @@ def complete_return(
                 raise ReturnValidationError("Nominal biaya kerusakan harus angka.")
             if fee < 0:
                 raise ReturnValidationError("Biaya kerusakan tidak boleh negatif.")
+            if fee > MAX_DAMAGE_FEE:
+                raise ReturnValidationError(
+                    f"Biaya kerusakan maksimal Rp {MAX_DAMAGE_FEE:,} per item."
+                )
             if condition not in dict(item.Condition.choices):
                 raise ReturnValidationError("Kondisi barang tidak dikenal.")
 

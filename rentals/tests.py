@@ -536,10 +536,19 @@ class StockMutationTests(RentalTestBase):
 
     def test_return_restores_stock(self):
         order = self.make_order(quantity=2)
+        order.pickup_plan_date = date.today()
+        order.return_plan_date = date.today() + timedelta(days=1)
+        order.save(update_fields=["pickup_plan_date", "return_plan_date"])
         services.set_order_status(order, RentalOrder.Status.DIKONFIRMASI)
         services.set_order_status(order, RentalOrder.Status.DIAMBIL)
-        services.set_order_status(
-            order, RentalOrder.Status.KEMBALI, actor=self.cashier
+        item = order.items.first()
+        services.complete_return(
+            order,
+            actor=self.cashier,
+            actual_return_date=date.today(),
+            item_conditions={
+                item.pk: {"condition": item.Condition.BAIK, "damage_fee": 0}
+            },
         )
 
         self.product.refresh_from_db()
@@ -2445,6 +2454,113 @@ class P2DbHardeningTests(RentalTestBase):
         finally:
             with connection.cursor() as cursor:
                 cursor.execute("RESET ROLE")
+
+
+class P2AppRentalsHardeningTests(RentalTestBase):
+    """Pengujian P2-App Task 4: POST add_to_cart, Maker-Checker cancel, batas tanggal/denda (AUD-M02, AUD-M03, AUD-M12)."""
+
+    def test_aud_m02_add_to_cart_rejects_get_requests(self):
+        self.client.force_login(self.customer)
+        res = self.client.get(
+            reverse("rentals:add_to_cart", args=[self.product.slug]),
+            {"tgl": TOMORROW.isoformat(), "durasi": 1, "qty": 1},
+        )
+        self.assertEqual(res.status_code, 405)
+        self.assertEqual(Cart.objects.count(), 0)
+        self.assertEqual(CartItem.objects.count(), 0)
+
+    def test_aud_m03_maker_cannot_self_cancel_confirmed_order_and_set_order_status_blocks_kembali(self):
+        # 1) Pesanan milik kasir yang sudah DIKONFIRMASI tidak boleh dibatalkan sendiri oleh kasir (Maker)
+        order = self.make_order(user=self.cashier, quantity=1)
+        services.set_order_status(
+            order, RentalOrder.Status.DIKONFIRMASI, actor=self.admin_user
+        )
+        with self.assertRaises(services.MakerCheckerViolationError):
+            services.set_order_status(
+                order, RentalOrder.Status.DIBATALKAN, actor=self.cashier
+            )
+        order.refresh_from_db()
+        self.assertEqual(order.status, RentalOrder.Status.DIKONFIRMASI)
+
+        # Checker berbeda (admin_user) boleh membatalkan
+        services.set_order_status(
+            order, RentalOrder.Status.DIBATALKAN, actor=self.admin_user
+        )
+        order.refresh_from_db()
+        self.assertEqual(order.status, RentalOrder.Status.DIBATALKAN)
+
+        # 2) set_order_status tidak boleh langsung melompat ke KEMBALI (wajib complete_return)
+        order2 = self.make_order(user=self.customer, quantity=1)
+        services.set_order_status(
+            order2, RentalOrder.Status.DIKONFIRMASI, actor=self.cashier
+        )
+        services.set_order_status(
+            order2, RentalOrder.Status.DIAMBIL, actor=self.cashier
+        )
+        with self.assertRaises(OrderTransitionError):
+            services.set_order_status(
+                order2, RentalOrder.Status.KEMBALI, actor=self.admin_user
+            )
+
+    def test_aud_m12_far_future_date_and_huge_damage_fee_rejected(self):
+        from .forms import ReturnInspectionForm
+
+        # 1) Batas maksimal booking di masa depan (MAX_BOOKING_ADVANCE_DAYS = 365)
+        cart = Cart.objects.create(user=self.customer)
+        for bad_date in (date(9999, 12, 31), date.today() + timedelta(days=366)):
+            with self.assertRaises(CartError):
+                services.add_item_to_cart(
+                    cart,
+                    self.product,
+                    start_date=bad_date,
+                    duration_days=1,
+                    quantity=1,
+                )
+        services.add_item_to_cart(
+            cart, self.product, start_date=TOMORROW, duration_days=1, quantity=1
+        )
+        with self.assertRaises(CartError):
+            services.update_cart_schedule(
+                cart, date.today() + timedelta(days=366), 1
+            )
+
+        # 2) Biaya kerusakan melebihi MAX_DAMAGE_FEE ditolak bersih oleh form & service
+        order = self.make_order(user=self.customer, quantity=1)
+        order.pickup_plan_date = date.today() - timedelta(days=1)
+        order.return_plan_date = date.today()
+        order.save(update_fields=["pickup_plan_date", "return_plan_date"])
+        services.set_order_status(
+            order, RentalOrder.Status.DIKONFIRMASI, actor=self.cashier
+        )
+        services.set_order_status(
+            order, RentalOrder.Status.DIAMBIL, actor=self.cashier
+        )
+        item = order.items.first()
+
+        form = ReturnInspectionForm(
+            data={
+                "actual_return_date": date.today().isoformat(),
+                f"condition_{item.pk}": item.Condition.RUSAK_RINGAN,
+                f"damage_{item.pk}": 3_000_000_000,
+                "confirmed": "on",
+            },
+            order=order,
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn(f"damage_{item.pk}", form.errors)
+
+        with self.assertRaises(services.ReturnValidationError):
+            services.complete_return(
+                order,
+                actor=self.admin_user,
+                actual_return_date=date.today(),
+                item_conditions={
+                    item.pk: {
+                        "condition": item.Condition.RUSAK_RINGAN,
+                        "damage_fee": 3_000_000_000,
+                    }
+                },
+            )
 
 
 
