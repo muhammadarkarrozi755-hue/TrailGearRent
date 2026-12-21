@@ -11,6 +11,7 @@ from config.crypto import build_phone_lookup_q
 
 from .models import SecurityEvent, User
 from .roles import ROLE_ADMIN, has_role
+from .security import log_event
 
 
 @admin.register(User)
@@ -60,6 +61,7 @@ class UserAdmin(BaseUserAdmin):
         return tuple(ro)
 
     def save_model(self, request, obj, form, change):
+        changed = set(getattr(form, "changed_data", []) or [])
         if not (request.user and request.user.is_superuser):
             if change and obj.pk:
                 orig = User.objects.only("is_superuser", "is_staff").get(pk=obj.pk)
@@ -68,7 +70,19 @@ class UserAdmin(BaseUserAdmin):
             else:
                 obj.is_superuser = False
                 obj.is_staff = False
+        if change and obj.pk and (changed & {"is_active", "is_staff", "is_superuser", "groups", "user_permissions"}):
+            obj.rotate_session_nonce(save=False)
         super().save_model(request, obj, form, change)
+        log_event(
+            request,
+            SecurityEvent.ADMIN_USER_UPDATED,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description=(
+                f"action={'django_admin_user_change' if change else 'django_admin_user_add'} "
+                f"target_user={obj.pk} fields={','.join(sorted(changed))}"
+            ),
+        )
 
     list_display = (
         "username",

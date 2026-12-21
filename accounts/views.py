@@ -237,7 +237,7 @@ def login_view(request):
                 SecurityEvent.LOGIN_FAILED,
                 SecurityEvent.STATUS_FAILURE,
                 user=None,
-                description=f"identifier={identifier[:64]!r}",
+                description=_mask_failed_identifier(identifier),
             )
             return render(
                 request,
@@ -321,7 +321,7 @@ def login_view(request):
             SecurityEvent.LOGIN_FAILED,
             SecurityEvent.STATUS_FAILURE,
             user=None,
-            description=f"identifier={identifier[:64]!r}",
+            description=_mask_failed_identifier(identifier),
         )
         error = GENERIC_LOGIN_ERROR
 
@@ -365,10 +365,16 @@ def dashboard(request):
 ADMIN_PAGE_SIZE = 15
 
 
+def _mask_failed_identifier(identifier: str) -> str:
+    """Samarkan identifier gagal login menjadi hash agar potensi password nyasar tak tercatat."""
+    return f"id_hash={ratelimit.identity_hash(identifier)}"
+
+
 def _csv_safe(value) -> str:
     """Cegah CSV / Formula Injection saat ekspor dibuka di Excel/LibreOffice."""
     text = str(value if value is not None else "").replace("\r", " ").replace("\n", " ")
-    if text and text[0] in ("=", "+", "-", "@", "\t"):
+    stripped = text.lstrip(" \t\r\n\v\f")
+    if (stripped and stripped[0] in ("=", "+", "-", "@", "|")) or (text and text[0] in ("\t", "\r")):
         return "'" + text
     return text
 
@@ -1498,6 +1504,13 @@ def admin_security(request):
                     _csv_safe(e.description or ""),
                 ]
             )
+        log_event(
+            request,
+            SecurityEvent.ADMIN_SECURITY_OVERRIDE,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description="action=export_security_csv",
+        )
         return response
 
     paginator = Paginator(events, 25)
@@ -1724,6 +1737,13 @@ def admin_reports(request):
                     _csv_safe(o.get_fine_payment_status_display()),
                 ]
             )
+        log_event(
+            request,
+            SecurityEvent.ADMIN_SECURITY_OVERRIDE,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description="action=export_reports_csv",
+        )
         return response
 
     paid_statuses = [
@@ -2052,6 +2072,13 @@ def settings_view(request):
             profile_form = ProfileForm(request.POST, instance=request.user)
             if profile_form.is_valid():
                 profile_form.save()
+                log_event(
+                    request,
+                    SecurityEvent.ADMIN_USER_UPDATED,
+                    SecurityEvent.STATUS_SUCCESS,
+                    user=request.user,
+                    description=f"action=self_profile_update user_id={request.user.pk}",
+                )
                 messages.success(request, "Perubahan profil berhasil disimpan.")
                 profile_form = ProfileForm(instance=request.user)
             else:

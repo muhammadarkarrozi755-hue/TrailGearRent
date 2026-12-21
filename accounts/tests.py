@@ -3342,6 +3342,175 @@ class P2AppAuthAndSessionHardeningTests(BaseAuthTest):
         self.assertIn("username", form.errors)
 
 
+class P2AppCsvAuditAndJsRedirectTests(BaseAuthTest):
+    """Pengujian P2-App Task 3: sanitasi CSV, audit log lengkap, dan URL guard JS (AUD-M09, AUD-M11, AUD-M17)."""
+
+    def test_aud_m09_csv_safe_neutralizes_leading_whitespace_newline_and_pipe(self):
+        from accounts.views import _csv_safe
+
+        for payload in ("\n=1+1", "  +cmd", "\t@SUM(A1)", "|calc", " \r\n-2+3"):
+            sanitized = _csv_safe(payload)
+            self.assertTrue(
+                sanitized.startswith("'"),
+                msg=f"Expected leading apostrophe for {payload!r}, got {sanitized!r}",
+            )
+
+    def test_aud_m11_audit_events_logged_and_failed_login_hides_raw_identifier(self):
+        import io
+        from django.contrib import admin as dj_admin
+        from django.core.management import call_command
+        from django.test import RequestFactory
+
+        from accounts.roles import ROLE_ADMIN, ROLE_CASHIER, assign_role
+        from accounts.security import log_event
+
+        # 1) Login gagal (form valid & form invalid) tidak mencatat identifier mentah ke SecurityEvent
+        secret_like = "AccidentalPass#99"
+        self.client.post(
+            reverse("accounts:login"),
+            {"username": secret_like, "password": "WrongPassword!1"},
+        )
+        self.client.post(
+            reverse("accounts:login"),
+            {"username": secret_like, "password": ""},
+        )
+        failed_events = list(
+            SecurityEvent.objects.filter(event_type=SecurityEvent.LOGIN_FAILED)
+        )
+        self.assertGreaterEqual(len(failed_events), 2)
+        for ev in failed_events:
+            self.assertNotIn(secret_like, ev.description)
+            self.assertIn("id_hash=", ev.description)
+
+        # 2) Update profil di /settings/ dicatat ke SecurityEvent
+        u_prof = self.make_user(username="prof_m11", email="prof_m11@example.com")
+        self.client.force_login(u_prof)
+        res_prof = self.client.post(
+            reverse("accounts:settings"),
+            {
+                "form_type": "profile",
+                "first_name": "PendakiBaru",
+                "last_name": "Selatan",
+                "email": u_prof.email,
+                "phone_number": "081234567890",
+            },
+        )
+        self.assertEqual(res_prof.status_code, 200)
+        u_prof.refresh_from_db()
+        self.assertEqual(u_prof.first_name, "PendakiBaru")
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=u_prof,
+                event_type=SecurityEvent.ADMIN_USER_UPDATED,
+                description__contains="action=self_profile_update",
+            ).exists()
+        )
+
+        # 3) Ekspor CSV keamanan & laporan dicatat ke SecurityEvent
+        adm = self.make_user(
+            username="adm_m11", email="adm_m11@example.com", is_staff=True
+        )
+        assign_role(adm, ROLE_ADMIN)
+        self.client.force_login(adm)
+        r_sec_csv = self.client.get(reverse("accounts:admin_security"), {"export": "csv"})
+        self.assertEqual(r_sec_csv.status_code, 200)
+        r_rep_csv = self.client.get(reverse("accounts:admin_reports"), {"export": "csv"})
+        self.assertEqual(r_rep_csv.status_code, 200)
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=adm,
+                event_type=SecurityEvent.ADMIN_SECURITY_OVERRIDE,
+                description__contains="action=export_security_csv",
+            ).exists()
+        )
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=adm,
+                event_type=SecurityEvent.ADMIN_SECURITY_OVERRIDE,
+                description__contains="action=export_reports_csv",
+            ).exists()
+        )
+
+        # 4) setrole management command dicatat ke SecurityEvent
+        out = io.StringIO()
+        call_command("setrole", u_prof.username, ROLE_CASHIER, stdout=out)
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=u_prof,
+                event_type=SecurityEvent.ADMIN_USER_UPDATED,
+                description__contains="action=cli_setrole",
+            ).exists()
+        )
+
+        # 5) Django UserAdmin.save_model dicatat ke SecurityEvent
+        user_admin = dj_admin.site._registry[User]
+        rf = RequestFactory()
+        req = rf.post("/admin/accounts/user/")
+        req.user = adm
+        req.META["REMOTE_ADDR"] = "127.0.0.1"
+        target_u = self.make_user(username="djadm_t", email="djadm_t@example.com")
+
+        class _DummyForm:
+            changed_data = ["first_name"]
+
+        target_u.first_name = "ChangedByAdmin"
+        user_admin.save_model(req, target_u, _DummyForm(), change=True)
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=adm,
+                event_type=SecurityEvent.ADMIN_USER_UPDATED,
+                description__contains="action=django_admin_user_change",
+            ).exists()
+        )
+
+        # 6) Log formatting mencegah newline/quote injection menjadi baris tunggal desc="..."
+        with self.assertLogs("trailgear.security", level="INFO") as cm:
+            log_event(
+                None,
+                SecurityEvent.LOGIN_FAILED,
+                SecurityEvent.STATUS_FAILURE,
+                description='line1\nfake=INJECTED\r"quoted"',
+            )
+        self.assertEqual(len(cm.output), 1)
+        self.assertNotIn("\n", cm.output[0])
+        self.assertNotIn("\r", cm.output[0])
+        self.assertIn('desc="', cm.output[0])
+
+    def test_aud_m17_js_redirect_helpers_block_backslash_urls(self):
+        import shutil
+        import subprocess
+
+        js_files = [
+            settings.BASE_DIR / "static" / "assets" / "js" / "scan-lookup.js",
+            settings.BASE_DIR / "static" / "assets" / "js" / "cart-add.js",
+            settings.BASE_DIR / "static" / "assets" / "js" / "ui-common.js",
+        ]
+        node_bin = shutil.which("node")
+        for path in js_files:
+            content = path.read_text(encoding="utf-8")
+            self.assertIn(
+                "new URL(",
+                content,
+                msg=f"{path.name} harus memvalidasi URL same-origin via new URL(...)",
+            )
+            self.assertIn(
+                "window.location.origin",
+                content,
+                msg=f"{path.name} harus memeriksa origin === window.location.origin",
+            )
+            self.assertTrue(
+                r"\\" in content,
+                msg=f"{path.name} harus menolak backslash pada URL",
+            )
+            if node_bin:
+                proc = subprocess.run(
+                    [node_bin, "--check", str(path)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
 
 
 

@@ -9,7 +9,9 @@ Contoh:
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 
+from accounts.models import SecurityEvent
 from accounts.roles import ALL_ROLES, ROLE_ADMIN, assign_role, ensure_roles, primary_role
+from accounts.security import log_event
 
 User = get_user_model()
 
@@ -37,6 +39,13 @@ class Command(BaseCommand):
             raise CommandError(f"User {username!r} tidak ditemukan.")
 
         assign_role(user, role, exclusive=not options["add"])
+        log_event(
+            None,
+            SecurityEvent.ADMIN_USER_UPDATED,
+            SecurityEvent.STATUS_SUCCESS,
+            user=user,
+            description=f"action=cli_setrole target_user={user.pk} role={role} exclusive={not options['add']}",
+        )
 
         self.stdout.write(
             self.style.SUCCESS(

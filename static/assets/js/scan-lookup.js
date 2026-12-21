@@ -18,7 +18,17 @@
   }
 
   function safePath(url, fallback) {
-    return typeof url === "string" && /^\/(?!\/)/.test(url) ? url : fallback;
+    if (typeof url !== "string" || !/^\/(?![/\\])/.test(url) || url.includes("\\")) {
+      return fallback;
+    }
+    try {
+      const parsed = new URL(url, window.location.origin);
+      return parsed.origin === window.location.origin
+        ? parsed.pathname + parsed.search + parsed.hash
+        : fallback;
+    } catch (err) {
+      return fallback;
+    }
   }
 
   function openModal() {

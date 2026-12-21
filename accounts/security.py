@@ -8,6 +8,7 @@ Yang TIDAK boleh masuk log: password, password_confirmation, session id,
 token, SECRET_KEY, kredensial database.
 """
 
+import json
 import logging
 
 from .models import SecurityEvent
@@ -22,8 +23,9 @@ MAX_USER_AGENT = 300
 def _safe_text(value, limit):
     if not value:
         return ""
-    # Buang newline agar satu event tetap satu baris di file log.
-    return " ".join(str(value).split())[:limit]
+    # Buang karakter kontrol/newline agar satu event tetap satu baris aman di file log.
+    cleaned = "".join(ch if ord(ch) >= 32 and ord(ch) != 127 else " " for ch in str(value))
+    return " ".join(cleaned.split())[:limit]
 
 
 def log_event(request, event_type, status, user=None, description=""):
@@ -54,5 +56,5 @@ def log_event(request, event_type, status, user=None, description=""):
         status,
         ip,
         user_id,
-        description,
+        json.dumps(description, ensure_ascii=False),
     )

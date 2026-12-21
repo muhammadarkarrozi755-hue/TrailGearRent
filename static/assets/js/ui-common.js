@@ -194,8 +194,15 @@
       const navBtn = e.target.closest("[data-nav-href]");
       if (navBtn) {
         const href = navBtn.dataset.navHref || "";
-        if (/^\/(?!\/)/.test(href)) {
-          window.location.href = href;
+        if (/^\/(?![/\\])/.test(href) && !href.includes("\\")) {
+          try {
+            const parsed = new URL(href, window.location.origin);
+            if (parsed.origin === window.location.origin) {
+              window.location.href = parsed.pathname + parsed.search + parsed.hash;
+            }
+          } catch (err) {
+            // Abaikan URL tidak valid
+          }
         }
       }
     });
