@@ -1428,15 +1428,20 @@ def _build_user_access_review():
                         "badge": badge,
                     }
                 )
-            for param in (
+            audit_params = (
                 "log_statement",
                 "log_connections",
                 "log_disconnections",
                 "logging_collector",
-            ):
-                cur.execute(f"SHOW {param}")
-                row = cur.fetchone()
-                db_audit_config[param] = row[0] if row else "—"
+            )
+            cur.execute(
+                "SELECT name, setting FROM pg_settings "
+                "WHERE name IN (%s, %s, %s, %s)",
+                audit_params,
+            )
+            settings_map = dict(cur.fetchall())
+            for param in audit_params:
+                db_audit_config[param] = settings_map.get(param, "—")
     except Exception:
         pass
 

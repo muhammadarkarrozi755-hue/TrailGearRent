@@ -39,9 +39,9 @@ jobs:
         env:
           DJANGO_SKIP_DOTENV: "1"
           DJANGO_DEBUG: "False"
-          DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4
-          FIELD_ENCRYPTION_KEYS: k1:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
-          FIELD_HASH_PEPPER: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+          DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4 # gitleaks:allow
+          FIELD_ENCRYPTION_KEYS: k1:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI= # gitleaks:allow
+          FIELD_HASH_PEPPER: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc # gitleaks:allow
           DJANGO_ALLOWED_HOSTS: trailgear.example
         run: python manage.py makemigrations --check --dry-run
 
@@ -49,9 +49,9 @@ jobs:
         env:
           DJANGO_SKIP_DOTENV: "1"
           DJANGO_DEBUG: "False"
-          DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4
-          FIELD_ENCRYPTION_KEYS: k1:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
-          FIELD_HASH_PEPPER: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+          DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4 # gitleaks:allow
+          FIELD_ENCRYPTION_KEYS: k1:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI= # gitleaks:allow
+          FIELD_HASH_PEPPER: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc # gitleaks:allow
           DJANGO_ALLOWED_HOSTS: trailgear.example
           DJANGO_BEHIND_PROXY: "True"
           DJANGO_TRUSTED_PROXY_IPS: 10.0.0.0/8
@@ -82,9 +82,10 @@ jobs:
     env:
       DJANGO_SKIP_DOTENV: "1"
       DJANGO_DEBUG: "False"
-      DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4
-      FIELD_ENCRYPTION_KEYS: k1:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
-      FIELD_HASH_PEPPER: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      DJANGO_ENABLE_ADMIN: "True"
+      DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4 # gitleaks:allow
+      FIELD_ENCRYPTION_KEYS: k1:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI= # gitleaks:allow
+      FIELD_HASH_PEPPER: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc # gitleaks:allow
       DJANGO_ALLOWED_HOSTS: 127.0.0.1,localhost,testserver
       DJANGO_SECURE_COOKIES: "False"
       DJANGO_SECURE_SSL_REDIRECT: "False"

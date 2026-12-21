@@ -41,7 +41,7 @@ def client_ip(request):
     terdaftar di settings.TRUSTED_PROXY_IPS. Selain itu (koneksi langsung atau
     proxy tak tepercaya), header proxy diabaikan total untuk mencegah IP spoofing.
     """
-    remote_addr = _valid_ip(request.META.get("REMOTE_ADDR")) or "0.0.0.0"
+    remote_addr = _valid_ip(request.META.get("REMOTE_ADDR")) or "0.0.0.0"  # nosec B104
     trusted_raw = getattr(settings, "TRUSTED_PROXY_IPS", set()) or set()
     trusted = {ip for ip in (_valid_ip(t) for t in trusted_raw) if ip}
 
