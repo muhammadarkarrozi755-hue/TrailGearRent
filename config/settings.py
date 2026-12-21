@@ -16,8 +16,9 @@ from dotenv import load_dotenv
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Muat variabel dari .env (kredensial DB, SECRET_KEY, dll).
-load_dotenv(BASE_DIR / ".env")
+# Muat variabel dari .env (kredensial DB, SECRET_KEY, dll) kecuali dimatikan eksplisit.
+if os.environ.get("DJANGO_SKIP_DOTENV", "").strip().lower() not in {"1", "true", "yes", "on"}:
+    load_dotenv(BASE_DIR / ".env")
 
 
 def env_bool(name, default=False):
@@ -40,7 +41,8 @@ if not SECRET_KEY:
     )
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = env_bool("DJANGO_DEBUG", True)
+DEBUG = env_bool("DJANGO_DEBUG", False)
+ALLOW_LEGACY_PLAINTEXT_PII = env_bool("ALLOW_LEGACY_PLAINTEXT_PII", False)
 
 # Enkripsi PII level aplikasi (AES-256-GCM + HMAC-SHA256 blind index).
 FIELD_ENCRYPTION_KEYS = os.environ.get("FIELD_ENCRYPTION_KEYS", "").strip()
@@ -141,7 +143,7 @@ WSGI_APPLICATION = 'config.wsgi.application'
 DB_OPTIONS = {
     "connect_timeout": 10,
 }
-_db_sslmode = os.environ.get("DB_SSLMODE", "").strip()
+_db_sslmode = os.environ.get("DB_SSLMODE", "" if DEBUG else "require").strip()
 if _db_sslmode:
     # Di produksi 2-tier (VM Web -> VM DB): gunakan require / verify-ca / verify-full
     DB_OPTIONS["sslmode"] = _db_sslmode
@@ -233,12 +235,12 @@ SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_AGE = env_int("DJANGO_SESSION_COOKIE_AGE", 60 * 60 * 12)  # 12 jam
 SESSION_EXPIRE_AT_BROWSER_CLOSE = False
 SESSION_SAVE_EVERY_REQUEST = False
-# Secure=True hanya saat HTTPS. Di localhost (HTTP) tetap False agar dev jalan.
-SESSION_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", False)
+# Secure=True aktif otomatis saat DEBUG=False (HTTPS); set False di .env dev bila HTTP localhost.
+SESSION_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", not DEBUG)
 
 CSRF_COOKIE_HTTPONLY = True
 CSRF_COOKIE_SAMESITE = "Lax"
-CSRF_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", False)
+CSRF_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", not DEBUG)
 CSRF_TRUSTED_ORIGINS = [
     o.strip()
     for o in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",")
@@ -261,9 +263,9 @@ SECURE_CSP = {
     "form-action": [CSP.SELF],
     "frame-ancestors": [CSP.NONE],
 }
-# Redirect HTTP->HTTPS dimatikan untuk development; aktifkan di produksi.
-SECURE_SSL_REDIRECT = env_bool("DJANGO_SECURE_SSL_REDIRECT", False)
-SECURE_HSTS_SECONDS = env_int("DJANGO_SECURE_HSTS_SECONDS", 0)
+# Fail-closed HTTPS/HSTS saat DEBUG=False; di dev localhost DEBUG=True tetap 0/False.
+SECURE_SSL_REDIRECT = env_bool("DJANGO_SECURE_SSL_REDIRECT", not DEBUG)
+SECURE_HSTS_SECONDS = env_int("DJANGO_SECURE_HSTS_SECONDS", 31536000 if not DEBUG else 0)
 SECURE_HSTS_INCLUDE_SUBDOMAINS = SECURE_HSTS_SECONDS > 0
 SECURE_HSTS_PRELOAD = env_bool("DJANGO_SECURE_HSTS_PRELOAD", False)
 
@@ -324,6 +326,8 @@ RATE_LIMIT_REGISTER_WINDOW = env_int("RATE_LIMIT_REGISTER_WINDOW", 600)  # detik
 RATE_LIMIT_LOGIN_ATTEMPTS = env_int("RATE_LIMIT_LOGIN_ATTEMPTS", 5)
 RATE_LIMIT_LOGIN_USER_ATTEMPTS = env_int("RATE_LIMIT_LOGIN_USER_ATTEMPTS", 10)
 RATE_LIMIT_LOGIN_WINDOW = env_int("RATE_LIMIT_LOGIN_WINDOW", 600)  # detik
+RATE_LIMIT_UPLOAD_ATTEMPTS = env_int("RATE_LIMIT_UPLOAD_ATTEMPTS", 10)
+RATE_LIMIT_UPLOAD_WINDOW = env_int("RATE_LIMIT_UPLOAD_WINDOW", 600)  # detik
 
 # Account lockout (lapisan kedua, berbasis akun & disimpan di database).
 # Berbeda dari rate limiting: yang dikunci adalah AKUN-nya, bukan IP.

@@ -1828,8 +1828,9 @@ class PiiEncryptionAndMaskingTests(RentalTestBase):
             )
 
         mod_order = importlib.import_module("rentals.migrations.0007_backfill_encrypted_order_pii")
-        mod_order.backfill_order_pii(apps, None)
-        mod_order.backfill_order_pii(apps, None)
+        with override_settings(ALLOW_LEGACY_PLAINTEXT_PII=True):
+            mod_order.backfill_order_pii(apps, None)
+            mod_order.backfill_order_pii(apps, None)
 
         order.refresh_from_db()
         self.assertEqual(order.phone_number, "+6281299998888")

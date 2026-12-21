@@ -2193,8 +2193,9 @@ class Argon2AndAccountPiiEncryptionTests(BaseAuthTest):
             )
 
         mod_user = importlib.import_module("accounts.migrations.0014_backfill_encrypted_user_pii")
-        mod_user.backfill_user_pii(apps, None)
-        mod_user.backfill_user_pii(apps, None)
+        with override_settings(ALLOW_LEGACY_PLAINTEXT_PII=True):
+            mod_user.backfill_user_pii(apps, None)
+            mod_user.backfill_user_pii(apps, None)
 
         user.refresh_from_db()
         self.assertEqual(user.phone_number, "+6281355554444")
@@ -3509,6 +3510,211 @@ class P2AppCsvAuditAndJsRedirectTests(BaseAuthTest):
                     text=True,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
+class P2AppCryptoSettingsAndDocsTests(BaseAuthTest):
+    """Pengujian P2-App Task 6: strict PII decrypt, key rotation, fail-closed settings & redaksi docs (AUD-M15, AUD-M16, AUD-M19)."""
+
+    def test_aud_m15_strict_decrypt_rejects_plaintext_normalize_phone_and_rotate_command(self):
+        import base64
+        import os as _os
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from django.core.management import call_command
+        from django.utils import timezone
+        from config.crypto import (
+            ENC_V1_PREFIX,
+            LEGACY_V1_AAD,
+            DecryptionError,
+            decrypt_value,
+            encrypt_value,
+            normalize_phone,
+            parse_field_encryption_keys,
+        )
+        from rentals.models import RentalOrder
+
+        # 1) Non-empty plaintext ditolak saat ALLOW_LEGACY_PLAINTEXT_PII=False
+        with self.assertRaises(DecryptionError):
+            decrypt_value("081234567890", context="accounts.user.phone_number")
+        self.assertEqual(decrypt_value("", context="accounts.user.phone_number"), "")
+        self.assertIsNone(decrypt_value(None, context="accounts.user.phone_number"))
+
+        tok = encrypt_value("Jl. Sindoro 12", context="accounts.user.address")
+        self.assertEqual(decrypt_value(tok, context="accounts.user.address"), "Jl. Sindoro 12")
+
+        # Kompatibilitas baca token legacy enc:v1 tetap terjaga
+        kid, key_bytes = parse_field_encryption_keys(
+            settings.FIELD_ENCRYPTION_KEYS, debug=settings.DEBUG, secret_key=settings.SECRET_KEY
+        )[0]
+        nonce = b"1" * 12
+        ct = AESGCM(key_bytes).encrypt(nonce, b"legacy-v1-val", LEGACY_V1_AAD)
+        v1_tok = f"{ENC_V1_PREFIX}{kid}:{base64.urlsafe_b64encode(nonce + ct).decode('ascii')}"
+        self.assertEqual(decrypt_value(v1_tok, context="accounts.user.address"), "legacy-v1-val")
+
+        # ALLOW_LEGACY_PLAINTEXT_PII=True / allow_plaintext=True mengizinkan plaintext
+        with override_settings(ALLOW_LEGACY_PLAINTEXT_PII=True):
+            self.assertEqual(
+                decrypt_value("081234567890", context="accounts.user.phone_number"),
+                "081234567890",
+            )
+        self.assertEqual(
+            decrypt_value("081234567890", context="accounts.user.phone_number", allow_plaintext=True),
+            "081234567890",
+        )
+
+        # 2) normalize_phone menangani awalan 0062, +620, dan 00620
+        self.assertEqual(normalize_phone("00628123456789"), "08123456789")
+        self.assertEqual(normalize_phone("+6208123456789"), "08123456789")
+        self.assertEqual(normalize_phone("006208123456789"), "08123456789")
+
+        # 3) rotate_pii_keys memutar enkripsi User & RentalOrder, termasuk menjaga NIK masked
+        from django.db import connection
+
+        u = self.make_user(
+            username="rot_m15",
+            email="rot_m15@example.com",
+            phone_number="081211112222",
+            address="Jl. Prau No. 5",
+        )
+        o_active = RentalOrder.objects.create(
+            user=u,
+            full_name="Rot User",
+            phone_number="081211112222",
+            id_card_number="3301234567890011",
+            pickup_plan_date=timezone.localdate(),
+            return_plan_date=timezone.localdate(),
+        )
+        o_masked = RentalOrder.objects.create(
+            user=u,
+            full_name="Rot Masked",
+            phone_number="081211112222",
+            id_card_number="3301********0099",
+            id_card_hash="",
+            id_card_last4="0099",
+            id_card_masked_at=timezone.now(),
+            status=RentalOrder.Status.KEMBALI,
+            pickup_plan_date=timezone.localdate(),
+            return_plan_date=timezone.localdate(),
+        )
+
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT address FROM accounts_user WHERE id = %s", [u.pk])
+            raw_addr_before = cursor.fetchone()[0]
+
+        new_k_b64 = base64.urlsafe_b64encode(_os.urandom(32)).decode("ascii")
+        rotated_keys = f"krot2:{new_k_b64},{settings.FIELD_ENCRYPTION_KEYS}"
+        prev_env = _os.environ.get("FIELD_ENCRYPTION_KEYS")
+        _os.environ["FIELD_ENCRYPTION_KEYS"] = rotated_keys
+        try:
+            with override_settings(FIELD_ENCRYPTION_KEYS=rotated_keys):
+                if hasattr(parse_field_encryption_keys, "cache_clear"):
+                    parse_field_encryption_keys.cache_clear()
+                call_command("rotate_pii_keys", dry_run=True)
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT address FROM accounts_user WHERE id = %s", [u.pk])
+                    self.assertEqual(cursor.fetchone()[0], raw_addr_before)
+
+                call_command("rotate_pii_keys")
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT address FROM accounts_user WHERE id = %s", [u.pk])
+                    raw_addr_after = cursor.fetchone()[0]
+                    cursor.execute("SELECT id_card_number FROM rentals_rental_order WHERE id = %s", [o_active.pk])
+                    raw_nik_after = cursor.fetchone()[0]
+                self.assertTrue(raw_addr_after.startswith("enc:v2:krot2:"))
+                self.assertTrue(raw_nik_after.startswith("enc:v2:krot2:"))
+
+                o_masked.refresh_from_db()
+                self.assertEqual(o_masked.id_card_number, "3301********0099")
+                self.assertEqual(o_masked.id_card_hash, "")
+        finally:
+            if prev_env is None:
+                _os.environ.pop("FIELD_ENCRYPTION_KEYS", None)
+            else:
+                _os.environ["FIELD_ENCRYPTION_KEYS"] = prev_env
+            if hasattr(parse_field_encryption_keys, "cache_clear"):
+                parse_field_encryption_keys.cache_clear()
+
+    def test_aud_m16_settings_source_defaults_fail_closed_when_debug_false(self):
+        import base64
+        import json
+        import os as _os
+        import subprocess
+        import sys
+
+        clean_env = {
+            k: v
+            for k, v in _os.environ.items()
+            if not k.startswith(("DJANGO_", "FIELD_", "DB_", "ALLOW_LEGACY_PLAINTEXT"))
+        }
+        clean_env.update(
+            {
+                "DJANGO_SKIP_DOTENV": "1",
+                "DJANGO_SETTINGS_MODULE": "config.settings",
+                "DJANGO_SECRET_KEY": "p2app-prod-check-secret-" + ("Z9x!" * 12),
+                "FIELD_ENCRYPTION_KEYS": "k1:" + base64.urlsafe_b64encode(b"B" * 32).decode("ascii"),
+                "FIELD_HASH_PEPPER": "c" * 64,
+                "DJANGO_ALLOWED_HOSTS": "example.com",
+            }
+        )
+        script = (
+            "import json, django; django.setup(); "
+            "from django.conf import settings; "
+            "print(json.dumps({"
+            "'DEBUG': settings.DEBUG, "
+            "'ALLOW_LEGACY_PLAINTEXT_PII': getattr(settings, 'ALLOW_LEGACY_PLAINTEXT_PII', None), "
+            "'SESSION_COOKIE_SECURE': settings.SESSION_COOKIE_SECURE, "
+            "'CSRF_COOKIE_SECURE': settings.CSRF_COOKIE_SECURE, "
+            "'SECURE_SSL_REDIRECT': settings.SECURE_SSL_REDIRECT, "
+            "'SECURE_HSTS_SECONDS': settings.SECURE_HSTS_SECONDS, "
+            "'sslmode': settings.DATABASES['default']['OPTIONS'].get('sslmode')"
+            "}))"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(settings.BASE_DIR),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        parsed = json.loads(proc.stdout.strip())
+        self.assertIs(parsed["DEBUG"], False)
+        self.assertIs(parsed["ALLOW_LEGACY_PLAINTEXT_PII"], False)
+        self.assertIs(parsed["SESSION_COOKIE_SECURE"], True)
+        self.assertIs(parsed["CSRF_COOKIE_SECURE"], True)
+        self.assertIs(parsed["SECURE_SSL_REDIRECT"], True)
+        self.assertEqual(parsed["SECURE_HSTS_SECONDS"], 31536000)
+        self.assertEqual(parsed["sslmode"], "require")
+
+        chk = subprocess.run(
+            [sys.executable, "manage.py", "check", "--deploy"],
+            cwd=str(settings.BASE_DIR),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+        )
+        combined = chk.stdout + "\n" + chk.stderr
+        for code in ("security.W004", "security.W008", "security.W012", "security.W016"):
+            self.assertNotIn(code, combined)
+
+    def test_aud_m19_cheat_sheet_redacts_internal_topology_and_honeypot_paths(self):
+        doc_path = settings.BASE_DIR / "docs" / "cheat-sheet-log-dan-database.md"
+        content = doc_path.read_text(encoding="utf-8")
+        for forbidden in (
+            "5439",
+            "admin1",
+            "/phpmyadmin",
+            "/wp-login.php",
+            "/backup.sql",
+            "3306",
+            "6379",
+            "8081",
+            "tg-node-03",
+        ):
+            self.assertNotIn(
+                forbidden,
+                content,
+                msg=f"Tokoh/topologi sensitif '{forbidden}' masih ada di cheat-sheet.",
+            )
 
 
 

@@ -186,8 +186,14 @@ def encrypt_value(plaintext: str | None, *, context: str = "generic") -> str | N
     return f"{ENC_V2_PREFIX}{primary_kid}:{encoded}"
 
 
-def decrypt_value(token: str | None, *, context: str = "generic") -> str | None:
-    """Dekripsi token enc:v2: (AAD terikat konteks) atau enc:v1: (legacy read-only)."""
+def decrypt_value(
+    token: str | None, *, context: str = "generic", allow_plaintext: bool | None = None
+) -> str | None:
+    """Dekripsi token enc:v2: (AAD terikat konteks) atau enc:v1: (legacy read-only).
+
+    Saat ``allow_plaintext`` False (default via ``settings.ALLOW_LEGACY_PLAINTEXT_PII``),
+    nilai non-kosong tanpa prefiks ``enc:v1:`` / ``enc:v2:`` ditolak (``DecryptionError``).
+    """
     if token is None or token == "":
         return token
 
@@ -210,7 +216,13 @@ def decrypt_value(token: str | None, *, context: str = "generic") -> str | None:
             ) from exc
 
     if not token.startswith(ENC_V1_PREFIX):
-        return token
+        if allow_plaintext is None:
+            allow_plaintext = _allow_legacy_plaintext_pii()
+        if allow_plaintext:
+            return token
+        raise DecryptionError(
+            "Data PII tidak terenkripsi ditolak (ALLOW_LEGACY_PLAINTEXT_PII=False)."
+        )
 
     kid, nonce, ciphertext = _parse_token_payload(token[len(ENC_V1_PREFIX) :])
     _, keyring = get_encryption_keyring()
@@ -234,12 +246,31 @@ def decrypt_value(token: str | None, *, context: str = "generic") -> str | None:
     )
 
 
+def _allow_legacy_plaintext_pii() -> bool:
+    try:
+        from django.conf import settings
+        from django.core.exceptions import ImproperlyConfigured
+
+        try:
+            return bool(getattr(settings, "ALLOW_LEGACY_PLAINTEXT_PII", False))
+        except ImproperlyConfigured:
+            return False
+    except ImportError:
+        return False
+
+
 def normalize_phone(value: str | None) -> str:
     """Normalkan nomor telepon ke format digit lokal ``08...`` (7-15 digit)."""
     if not value:
         return ""
     digits = "".join(ch for ch in str(value) if ch.isascii() and ch.isdigit())
-    if digits.startswith("62") and len(digits) >= 9:
+    if digits.startswith("00620") and len(digits) >= 12:
+        digits = "0" + digits[5:]
+    elif digits.startswith("0062") and len(digits) >= 11:
+        digits = "0" + digits[4:]
+    elif digits.startswith("620") and len(digits) >= 10:
+        digits = "0" + digits[3:]
+    elif digits.startswith("62") and len(digits) >= 9:
         digits = "0" + digits[2:]
     if len(digits) < 7 or len(digits) > 15:
         return ""
