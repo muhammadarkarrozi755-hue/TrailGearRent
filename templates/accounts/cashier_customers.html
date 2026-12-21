@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="{% static 'css/account.css' %}">
   <link rel="stylesheet" href="{% static 'assets/css/dashboard.css' %}">
   <link rel="stylesheet" href="{% static 'css/rentals.css' %}">
+  <link rel="stylesheet" href="{% static 'css/admin.css' %}">
 </head>
 <body id="top" data-dash="kasir">
 
@@ -55,7 +56,8 @@
         <div class="account-menu" id="accountItem">
           <button class="account-toggle" id="accountToggle" type="button" aria-haspopup="true" aria-expanded="false">
             <span class="avatar-circle">{{ user.username|first|upper }}</span>
-            <span class="account-name">{{ user.username }}<span class="role-chip">{{ role|default:"Kasir" }}</span></span>
+            <span class="account-name">{{ user.username }}</span>
+            <span class="role-chip">{{ role|default:"Kasir" }}</span>
             <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           <ul class="account-dropdown" id="accountMenu">

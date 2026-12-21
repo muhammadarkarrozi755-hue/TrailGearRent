@@ -105,10 +105,10 @@ input { font-family: inherit; }
   transition: background .3s ease, box-shadow .3s ease;
 }
 .header.stick {
-  background: rgba(45, 74, 44, 0.7);
-  backdrop-filter: blur(50px);
-  -webkit-backdrop-filter: blur(50px);
-  box-shadow: 0 8px 20px 0 rgba(0, 0, 0, 0.08);
+  background: rgba(24, 42, 24, 0.94);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 8px 20px 0 rgba(0, 0, 0, 0.14);
 }
 .header-inner {
   display: flex;

@@ -6,12 +6,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{% block title %}Admin — TrailGear Rent{% endblock %}</title>
   <link rel="stylesheet" href="{% static 'css/fonts.css' %}">
-  <link rel="stylesheet" href="{% static 'assets/css/style.css' %}?v=5">
-  <link rel="stylesheet" href="{% static 'assets/css/auth.css' %}?v=5">
-  <link rel="stylesheet" href="{% static 'css/account.css' %}?v=5">
-  <link rel="stylesheet" href="{% static 'assets/css/dashboard.css' %}?v=5">
-  <link rel="stylesheet" href="{% static 'css/rentals.css' %}?v=5">
-  <link rel="stylesheet" href="{% static 'css/admin.css' %}?v=5">
+  <link rel="stylesheet" href="{% static 'assets/css/style.css' %}?v=6">
+  <link rel="stylesheet" href="{% static 'assets/css/auth.css' %}?v=6">
+  <link rel="stylesheet" href="{% static 'css/account.css' %}?v=6">
+  <link rel="stylesheet" href="{% static 'assets/css/dashboard.css' %}?v=6">
+  <link rel="stylesheet" href="{% static 'css/rentals.css' %}?v=6">
+  <link rel="stylesheet" href="{% static 'css/admin.css' %}?v=6">
 </head>
 <body id="top" data-dash="admin">
 
@@ -60,7 +60,8 @@
         <div class="account-menu" id="accountItem">
           <button class="account-toggle" id="accountToggle" type="button" aria-haspopup="true" aria-expanded="false">
             <span class="avatar-circle">{{ user.username|first|upper }}</span>
-            <span class="account-name">{{ user.display_name }}<span class="role-chip">{{ role|default:"Admin" }}</span></span>
+            <span class="account-name">{{ user.display_name }}</span>
+            <span class="role-chip">{{ role|default:"Admin" }}</span>
             <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           <ul class="account-dropdown" id="accountMenu">

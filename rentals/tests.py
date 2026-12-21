@@ -601,11 +601,16 @@ class StaffActionTests(RentalTestBase):
         response = self.client.post(
             reverse(
                 "rentals:staff_order_action", args=[order.order_code, "confirm"]
-            )
+            ),
+            follow=True,
         )
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 200)
         order.refresh_from_db()
         self.assertEqual(order.status, RentalOrder.Status.DIKONFIRMASI)
+        self.assertContains(
+            response,
+            f"Pesanan {order.order_code} kini berstatus {RentalOrder.Status.DIKONFIRMASI.label}.",
+        )
         self.product.refresh_from_db()
         self.assertEqual(self.product.available_stock, 1)
 
@@ -681,6 +686,7 @@ class StaffActionTests(RentalTestBase):
         response = self.client.get(reverse("rentals:staff_order_list"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, order.order_code)
+        self.assertNotContains(response, "Dashboard Admin")
 
     def test_admin_dashboard_lists_open_orders(self):
         order = self.make_order()
@@ -688,6 +694,9 @@ class StaffActionTests(RentalTestBase):
         response = self.client.get(reverse("accounts:admin_dashboard"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, order.order_code)
+        response = self.client.get(reverse("rentals:staff_order_list"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Dashboard Admin")
 
 
 # ---------------------------------------------------------------------------

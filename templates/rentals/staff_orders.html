@@ -19,7 +19,9 @@
       <div class="page-head-actions">
         <button type="button" class="rt-btn primary" data-open-scan-modal>Scan / Cari Kode Booking</button>
         <a href="{% url 'accounts:cashier_dashboard' %}" class="rt-btn ghost">Dashboard Kasir</a>
+        {% if user_role == 'Admin' %}
         <a href="{% url 'accounts:admin_dashboard' %}" class="rt-btn ghost">Dashboard Admin</a>
+        {% endif %}
       </div>
     </div>
 

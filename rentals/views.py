@@ -821,7 +821,7 @@ def staff_order_action(request, order_code, action):
         return redirect("rentals:staff_order_list")
 
     try:
-        services.set_order_status(order, new_status, actor=request.user)
+        order = services.set_order_status(order, new_status, actor=request.user)
     except MakerCheckerViolationError as exc:
         log_event(
             request,

@@ -208,6 +208,11 @@
 }
 .adm-split .panel + .panel { margin-top: 0; }
 
+/* ---------- Tabel padat area admin (7 kolom UAR / Log Keamanan) ---------- */
+body[data-dash="admin"] .dash-table { font-size: 13px; }
+body[data-dash="admin"] .dash-table th { font-size: 11.5px; padding: 10px 9px; }
+body[data-dash="admin"] .dash-table td { padding: 11px 9px; }
+
 @media (max-width: 991px) {
   .dash-side { position: static; max-height: none; overflow: visible; }
   .adm-split { grid-template-columns: 1fr; }
