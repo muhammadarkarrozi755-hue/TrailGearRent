@@ -1605,10 +1605,7 @@ def admin_reset_ratelimit(request):
         except ValueError:
             messages.error(request, "Format alamat IP tidak valid.")
             return redirect("accounts:admin_security")
-        identifiers = list(User.objects.values_list("username", flat=True)) + list(
-            User.objects.values_list("email", flat=True)
-        )
-        ratelimit.reset_ip(clean_ip, identifiers)
+        ratelimit.reset_ip(clean_ip)
         log_event(
             request,
             SecurityEvent.ADMIN_SECURITY_OVERRIDE,

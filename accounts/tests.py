@@ -3085,6 +3085,77 @@ class ContentSecurityPolicyHeaderTests(BaseAuthTest):
             )
 
 
+class P2AppRateLimitTests(BaseAuthTest):
+    """Regresi Task 1 (AUD-M04, AUD-M18): TTL rate-limit tetap & reset O(1) berbasis epoch."""
+
+    def test_aud_m04_bump_preserves_window_ttl_instead_of_default_300s(self):
+        from unittest.mock import patch
+        from accounts import ratelimit
+
+        recorded_timeouts = []
+        orig_set = ratelimit.cache.set
+
+        def spy_set(key, value, timeout=None, *args, **kwargs):
+            recorded_timeouts.append((key, value, timeout))
+            return orig_set(key, value, timeout, *args, **kwargs)
+
+        with patch.object(ratelimit.cache, "set", side_effect=spy_set):
+            c1 = ratelimit.bump("rl:test:m04:long", 600)
+            c2 = ratelimit.bump("rl:test:m04:long", 600)
+            s1 = ratelimit.bump("rl:test:m04:short", 60)
+            s2 = ratelimit.bump("rl:test:m04:short", 60)
+
+        self.assertEqual((c1, c2), (1, 2))
+        self.assertEqual((s1, s2), (1, 2))
+        self.assertEqual(ratelimit.attempt_count("rl:test:m04:long"), 2)
+        long_sets = [t for k, _, t in recorded_timeouts if k == "rl:test:m04:long"]
+        short_sets = [t for k, _, t in recorded_timeouts if k == "rl:test:m04:short"]
+        self.assertTrue(long_sets and all(500 <= t <= 600 for t in long_sets), long_sets)
+        self.assertTrue(short_sets and all(1 <= t <= 60 for t in short_sets), short_sets)
+
+    def test_aud_m18_reset_all_and_reset_ip_are_o1_and_preserve_unrelated_cache(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from accounts import ratelimit
+        from accounts.roles import ROLE_ADMIN, assign_role
+
+        ratelimit.cache.set("unrelated_key_m18", "keep_value", 300)
+        admin_u = self.make_user(username="adm_m18", email="adm_m18@example.com", is_staff=True)
+        assign_role(admin_u, ROLE_ADMIN)
+        target = self.make_user(username="tgt_m18", email="tgt_m18@example.com")
+
+        ip_a = "203.0.113.10"
+        ip_b = "203.0.113.20"
+        for _ in range(settings.RATE_LIMIT_LOGIN_ATTEMPTS):
+            ratelimit.login_bump(ip_a, target.username)
+            ratelimit.login_bump(ip_b, "other_user")
+
+        self.assertTrue(ratelimit.login_blocked(ip_a, target.username))
+        self.assertTrue(ratelimit.login_blocked(ip_b, "other_user"))
+
+        self.client.force_login(admin_u)
+        with CaptureQueriesContext(connection) as ctx:
+            res = self.client.post(
+                reverse("accounts:admin_reset_ratelimit"),
+                {"ip": ip_a},
+            )
+        self.assertEqual(res.status_code, 302)
+
+        full_user_scans = [
+            q["sql"]
+            for q in ctx.captured_queries
+            if "accounts_user" in q["sql"] and "WHERE" not in q["sql"].upper()
+        ]
+        self.assertEqual(full_user_scans, [], f"Query O(N) user masih berjalan: {full_user_scans}")
+        self.assertFalse(ratelimit.login_blocked(ip_a, target.username))
+        self.assertFalse(ratelimit.login_blocked(ip_a, "anything_else"))
+        self.assertTrue(ratelimit.login_blocked(ip_b, "other_user"))
+
+        ratelimit.reset_all()
+        self.assertFalse(ratelimit.login_blocked(ip_b, "other_user"))
+        self.assertEqual(ratelimit.cache.get("unrelated_key_m18"), "keep_value")
+
+
 
 
 
