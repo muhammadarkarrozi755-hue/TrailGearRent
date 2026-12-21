@@ -499,10 +499,15 @@ def upload_payment_proof(request, order_code):
             request,
             "Bukti pembayaran berhasil diunggah. Menunggu verifikasi kasir.",
         )
-    else:
+    elif order.payment_method == RentalOrder.PaymentMethod.CASH:
         messages.info(
             request,
             "Metode pembayaran diperbarui menjadi Tunai di Kasir.",
+        )
+    else:
+        messages.success(
+            request,
+            "Metode pembayaran berhasil diperbarui.",
         )
     return redirect("rentals:order_detail", order_code=order.order_code)
 

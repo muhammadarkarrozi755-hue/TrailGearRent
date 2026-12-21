@@ -3716,6 +3716,39 @@ class P2AppCryptoSettingsAndDocsTests(BaseAuthTest):
                 msg=f"Tokoh/topologi sensitif '{forbidden}' masih ada di cheat-sheet.",
             )
 
+    def test_review_fixes_static_version_cashier_demotion_and_pw_form_guard(self):
+        from accounts.forms import PasswordChangeForm
+        from accounts.roles import ROLE_CASHIER, ROLE_CUSTOMER, assign_role
+
+        # 1) STATIC_ASSET_VERSION bumped pasca perubahan JS
+        self.assertGreaterEqual(settings.STATIC_ASSET_VERSION, "20261221")
+
+        # 2) Demosi Cashier -> Customer via assign_role merotasi session_nonce
+        c = self.make_user(username="demote_cas", email="demote_cas@example.com")
+        assign_role(c, ROLE_CASHIER)
+        nonce_before = c.session_nonce
+        assign_role(c, ROLE_CUSTOMER)
+        c.refresh_from_db()
+        self.assertNotEqual(c.session_nonce, nonce_before)
+
+        # 3) PasswordChangeForm tidak membocorkan error previous_password_hash saat current_password salah
+        old_pw = "Lama!Aman2026X"
+        c.set_password(old_pw)
+        c.save(update_fields=["password", "password_changed_at", "previous_password_hash"])
+        c.set_password("Baru!Aman2026Y")
+        c.save(update_fields=["password", "password_changed_at", "previous_password_hash"])
+        f_bad_cur = PasswordChangeForm(
+            c,
+            {
+                "current_password": "Salah!Password9",
+                "new_password": old_pw,
+                "new_password_confirmation": old_pw,
+            },
+        )
+        self.assertFalse(f_bad_cur.is_valid())
+        self.assertIn("current_password", f_bad_cur.errors)
+        self.assertNotIn("new_password", f_bad_cur.errors)
+
 
 
 

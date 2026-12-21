@@ -202,16 +202,17 @@ class PasswordChangeForm(forms.Form):
             )
 
         if new_password:
-            if new_password == cleaned.get("current_password"):
-                self.add_error(
-                    "new_password", "Password baru harus berbeda dari password lama."
-                )
-            prev_hash = getattr(self.user, "previous_password_hash", "") or ""
-            if prev_hash and check_password(new_password, prev_hash):
-                self.add_error(
-                    "new_password",
-                    "Password baru tidak boleh sama dengan password yang baru saja diganti.",
-                )
+            if not self.errors.get("current_password"):
+                if new_password == cleaned.get("current_password"):
+                    self.add_error(
+                        "new_password", "Password baru harus berbeda dari password lama."
+                    )
+                prev_hash = getattr(self.user, "previous_password_hash", "") or ""
+                if prev_hash and check_password(new_password, prev_hash):
+                    self.add_error(
+                        "new_password",
+                        "Password baru tidak boleh sama dengan password yang baru saja diganti.",
+                    )
             try:
                 password_validation.validate_password(new_password, self.user)
             except ValidationError as exc:
