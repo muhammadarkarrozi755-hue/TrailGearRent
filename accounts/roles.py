@@ -100,14 +100,11 @@ def has_role(user, *roles):
 
 
 def assign_role(user, role_name, exclusive=True):
-    """Set role utama user.
-
-    exclusive=True  -> role lain dicabut (default: satu user satu role)
-    exclusive=False -> role ditambahkan tanpa mencabut role lain
-    """
+    """Set role utama user, kelola is_staff, & cabut sesi saat demosi Admin (AUD-M05/M06)."""
     if role_name not in ALL_ROLES:
         raise ValueError(f"Role tidak dikenal: {role_name!r}")
 
+    was_admin = user.groups.filter(name=ROLE_ADMIN).exists()
     group, _ = Group.objects.get_or_create(name=role_name)
     if exclusive:
         user.groups.remove(*Group.objects.filter(name__in=ALL_ROLES).exclude(pk=group.pk))
@@ -117,4 +114,14 @@ def assign_role(user, role_name, exclusive=True):
         if not user.is_staff:
             user.is_staff = True
             user.save(update_fields=["is_staff"])
+    elif exclusive and not user.is_superuser:
+        changed = []
+        if user.is_staff:
+            user.is_staff = False
+            changed.append("is_staff")
+        if was_admin and hasattr(user, "rotate_session_nonce"):
+            user.rotate_session_nonce(save=False)
+            changed.append("session_nonce")
+        if changed:
+            user.save(update_fields=changed)
     return group

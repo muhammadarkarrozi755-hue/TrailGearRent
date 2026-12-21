@@ -38,11 +38,6 @@ class Command(BaseCommand):
 
         assign_role(user, role, exclusive=not options["add"])
 
-        # Hanya Admin yang diberi akses Django Admin (is_staff).
-        if role == ROLE_ADMIN:
-            user.is_staff = True
-            user.save(update_fields=["is_staff"])
-
         self.stdout.write(
             self.style.SUCCESS(
                 f"{user.username}: role utama sekarang {primary_role(user)} "

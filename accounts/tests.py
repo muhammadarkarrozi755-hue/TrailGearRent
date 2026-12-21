@@ -99,7 +99,8 @@ class RegistrationTests(BaseAuthTest):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(User.objects.filter(username__iexact="budisan").count(), 1)
-        self.assertContains(response, "sudah digunakan")
+        self.assertNotContains(response, "sudah digunakan")
+        self.assertContains(response, "Registrasi gagal. Periksa kembali data yang Anda masukkan.")
 
     def test_duplicate_username_case_insensitive(self):
         self.make_user(username="BudiSan", email="lain@example.com")
@@ -114,7 +115,8 @@ class RegistrationTests(BaseAuthTest):
         response = self.client.post(reverse("accounts:register"), self.register_payload())
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "sudah terdaftar")
+        self.assertNotContains(response, "sudah terdaftar")
+        self.assertContains(response, "Registrasi gagal. Periksa kembali data yang Anda masukkan.")
         self.assertEqual(User.objects.count(), 1)
 
     def test_invalid_email_rejected(self):
@@ -899,7 +901,7 @@ class AccountLockoutTests(BaseAuthTest):
         self.lock_now()
         response = self.attempt(GOOD_PASSWORD)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Akun sementara tidak dapat digunakan")
+        self.assertContains(response, "Username/email atau password tidak valid.")
         self.assertFalse(response.wsgi_request.user.is_authenticated)
         # sesi tidak dibuat
         self.assertNotIn("_auth_user_id", self.client.session)
@@ -912,7 +914,7 @@ class AccountLockoutTests(BaseAuthTest):
 
         response = self.attempt("Salah#Banget1")
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Akun sementara tidak dapat digunakan")
+        self.assertContains(response, "Username/email atau password tidak valid.")
 
         self.user.refresh_from_db()
         self.assertEqual(self.user.locked_until, locked_before)
@@ -969,7 +971,7 @@ class AccountLockoutTests(BaseAuthTest):
         pesan = re.search(r'id="authMsg"[^>]*>([^<]*)<', html).group(1).strip()
 
         self.assertEqual(
-            pesan, "Akun sementara tidak dapat digunakan. Silakan coba lagi nanti."
+            pesan, "Username/email atau password tidak valid."
         )
         # Pesan tidak memuat angka (counter/timestamp) maupun istilah internal.
         self.assertFalse(any(ch.isdigit() for ch in pesan))
@@ -1156,7 +1158,7 @@ class PasswordExpiryTests(BaseAuthTest):
         )
         response = self.login()
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Akun sementara tidak dapat digunakan")
+        self.assertContains(response, "Username/email atau password tidak valid.")
 
     def test_expired_user_can_still_logout(self):
         self.set_age(31)
@@ -1458,14 +1460,15 @@ class UserAccessReviewTests(TestCase):
         )
         assign_role(self.cashier, ROLE_CASHIER)
 
-        # Simulasi akun Customer dengan privilege berlebih (is_staff=True)
+        # Simulasi akun Customer dengan privilege berlebih (is_staff=True akibat drift)
         self.overprivileged = User.objects.create_user(
             username="uar_excess",
             email="uar_excess@example.com",
             password=GOOD_PASSWORD,
-            is_staff=True,
         )
         assign_role(self.overprivileged, ROLE_CUSTOMER)
+        User.objects.filter(pk=self.overprivileged.pk).update(is_staff=True)
+        self.overprivileged.refresh_from_db()
 
     def test_admin_security_renders_uar_and_detects_excess_privilege(self):
         self.client.force_login(self.admin)
@@ -3154,6 +3157,189 @@ class P2AppRateLimitTests(BaseAuthTest):
         ratelimit.reset_all()
         self.assertFalse(ratelimit.login_blocked(ip_b, "other_user"))
         self.assertEqual(ratelimit.cache.get("unrelated_key_m18"), "keep_value")
+
+
+class P2AppAuthAndSessionHardeningTests(BaseAuthTest):
+    """Regresi Task 2 (AUD-M05, AUD-M06, AUD-M07, AUD-M08, AUD-M10)."""
+
+    def test_aud_m05_disable_lockout_and_demotion_invalidate_existing_sessions(self):
+        from django.test import Client
+        from accounts.roles import ROLE_ADMIN, ROLE_CASHIER, ROLE_CUSTOMER, assign_role
+
+        admin_u = self.make_user(username="adm_m05", email="adm_m05@example.com", is_staff=True)
+        assign_role(admin_u, ROLE_ADMIN)
+
+        # 1) Disable -> re-enable tidak menghidupkan kembali session cookie lama
+        u1 = self.make_user(username="sess_u1", email="sess_u1@example.com")
+        assign_role(u1, ROLE_CUSTOMER)
+        c1 = Client()
+        self.assertEqual(
+            c1.post(reverse("accounts:login"), {"username": u1.username, "password": GOOD_PASSWORD}).status_code,
+            302,
+        )
+        self.assertEqual(c1.get(reverse("accounts:dashboard")).status_code, 200)
+
+        adm_client = Client()
+        adm_client.force_login(admin_u)
+        adm_client.post(reverse("accounts:admin_user_toggle", args=[u1.pk]))
+        adm_client.post(reverse("accounts:admin_user_toggle", args=[u1.pk]))
+        res1 = c1.get(reverse("accounts:dashboard"))
+        self.assertEqual(res1.status_code, 302)
+        self.assertIn("/login/", res1["Location"])
+
+        # 2) Lockout mencabut session aktif
+        u2 = self.make_user(username="sess_u2", email="sess_u2@example.com")
+        assign_role(u2, ROLE_CUSTOMER)
+        c2 = Client()
+        self.assertEqual(
+            c2.post(reverse("accounts:login"), {"username": u2.username, "password": GOOD_PASSWORD}).status_code,
+            302,
+        )
+        for idx in range(settings.ACCOUNT_LOCKOUT_THRESHOLD):
+            Client().post(
+                reverse("accounts:login"),
+                {"username": u2.username, "password": "Salah#Banget1"},
+                REMOTE_ADDR=f"198.51.100.{idx + 1}",
+            )
+        u2.refresh_from_db()
+        self.assertTrue(u2.is_locked)
+        res2 = c2.get(reverse("accounts:dashboard"))
+        self.assertEqual(res2.status_code, 302)
+        self.assertIn("/login/", res2["Location"])
+
+        # 3) Demosi role dari Admin mencabut session aktif & is_staff
+        u3 = self.make_user(username="sess_u3", email="sess_u3@example.com", is_staff=True)
+        assign_role(u3, ROLE_ADMIN)
+        c3 = Client()
+        self.assertEqual(
+            c3.post(reverse("accounts:login"), {"username": u3.username, "password": GOOD_PASSWORD}).status_code,
+            302,
+        )
+        assign_role(u3, ROLE_CASHIER)
+        u3.refresh_from_db()
+        self.assertFalse(u3.is_staff)
+        res3 = c3.get(reverse("accounts:dashboard"))
+        self.assertEqual(res3.status_code, 302)
+        self.assertIn("/login/", res3["Location"])
+
+    def test_aud_m06_assign_role_and_setrole_clear_is_staff_and_get_does_not_write_roles(self):
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from accounts.roles import ROLE_ADMIN, ROLE_CASHIER, ROLE_CUSTOMER, assign_role
+
+        u = self.make_user(username="role_demote_u", email="role_demote@example.com")
+        assign_role(u, ROLE_ADMIN)
+        u.refresh_from_db()
+        self.assertTrue(u.is_staff)
+
+        assign_role(u, ROLE_CASHIER)
+        u.refresh_from_db()
+        self.assertFalse(u.is_staff)
+
+        assign_role(u, ROLE_ADMIN)
+        call_command("setrole", u.username, ROLE_CUSTOMER)
+        u.refresh_from_db()
+        self.assertFalse(u.is_staff)
+
+        adm = self.make_user(username="adm_get_m06", email="adm_get_m06@example.com", is_staff=True)
+        assign_role(adm, ROLE_ADMIN)
+        self.client.force_login(adm)
+        with patch("accounts.roles.ensure_roles", side_effect=AssertionError("ensure_roles dipanggil saat GET")):
+            self.assertEqual(self.client.get(reverse("accounts:admin_user_add")).status_code, 200)
+            self.assertEqual(self.client.get(reverse("accounts:admin_user_manage", args=[u.pk])).status_code, 200)
+
+    def test_aud_m07_locked_login_returns_generic_error_and_register_hides_duplicate_field(self):
+        u = self.make_user(username="enum_u", email="enum@example.com")
+        User.objects.filter(pk=u.pk).update(
+            failed_login_attempts=10,
+            locked_until=timezone.now() + timedelta(minutes=15),
+        )
+        res_lock = self.client.post(
+            reverse("accounts:login"),
+            {"username": u.username, "password": GOOD_PASSWORD},
+        )
+        body_lock = res_lock.content.decode("utf-8")
+        self.assertIn("Username/email atau password tidak valid.", body_lock)
+        self.assertNotIn("sementara tidak dapat digunakan", body_lock)
+
+        res_dup_u = self.client.post(
+            reverse("accounts:register"),
+            self.register_payload(username=u.username, email="baru_lain@example.com"),
+        )
+        res_dup_e = self.client.post(
+            reverse("accounts:register"),
+            self.register_payload(username="user_lain_99", email=u.email),
+        )
+        for res in (res_dup_u, res_dup_e):
+            html = res.content.decode("utf-8")
+            self.assertEqual(res.status_code, 200)
+            self.assertNotIn("sudah digunakan", html)
+            self.assertNotIn("sudah terdaftar", html)
+            self.assertIn("Registrasi gagal. Periksa kembali data yang Anda masukkan.", html)
+
+    def test_aud_m08_password_change_ratelimited_logged_blocks_aba_and_admin_reset_expires(self):
+        from accounts.forms import PasswordChangeForm
+        from accounts.roles import ROLE_ADMIN, ROLE_CUSTOMER, assign_role
+
+        admin_u = self.make_user(username="adm_m08", email="adm_m08@example.com", is_staff=True)
+        assign_role(admin_u, ROLE_ADMIN)
+        victim = self.make_user(username="vic_m08", email="vic_m08@example.com")
+        assign_role(victim, ROLE_CUSTOMER)
+
+        # Admin reset memaksa password_expired = True
+        self.client.force_login(admin_u)
+        new_pw = "Rotasi!Baru2027"
+        res_adm = self.client.post(
+            reverse("accounts:admin_user_manage", args=[victim.pk]),
+            {"action": "reset_password", "new_password": new_pw, "new_password_confirmation": new_pw},
+        )
+        self.assertEqual(res_adm.status_code, 302)
+        victim.refresh_from_db()
+        self.assertTrue(victim.password_expired)
+
+        # Cegah reuse A -> B -> A
+        pw_b = "Baru!Aman2027X"
+        f_ab = PasswordChangeForm(
+            victim,
+            {"current_password": new_pw, "new_password": pw_b, "new_password_confirmation": pw_b},
+        )
+        self.assertTrue(f_ab.is_valid(), f_ab.errors)
+        victim.set_password(pw_b)
+        victim.save(update_fields=["password", "password_changed_at", "previous_password_hash"])
+
+        f_aba = PasswordChangeForm(
+            victim,
+            {"current_password": pw_b, "new_password": new_pw, "new_password_confirmation": new_pw},
+        )
+        self.assertFalse(f_aba.is_valid())
+
+        # Salah current password mencatat PASSWORD_CHANGED FAILURE dan dibatasi 429
+        self.client.force_login(victim)
+        for _ in range(settings.RATE_LIMIT_LOGIN_ATTEMPTS):
+            r_fail = self.client.post(
+                reverse("accounts:password_change"),
+                {"current_password": "Salah!Password9", "new_password": "Lain!Password9", "new_password_confirmation": "Lain!Password9"},
+            )
+            self.assertEqual(r_fail.status_code, 200)
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=victim,
+                event_type=SecurityEvent.PASSWORD_CHANGED,
+                status=SecurityEvent.STATUS_FAILURE,
+            ).exists()
+        )
+        r_429 = self.client.post(
+            reverse("accounts:password_change"),
+            {"current_password": pw_b, "new_password": "Lain!Password9", "new_password_confirmation": "Lain!Password9"},
+        )
+        self.assertEqual(r_429.status_code, 429)
+
+    def test_aud_m10_registration_rejects_unicode_homograph_username(self):
+        from accounts.forms import RegistrationForm
+
+        form = RegistrationForm(data=self.register_payload(username="\u0430dmin"))
+        self.assertFalse(form.is_valid())
+        self.assertIn("username", form.errors)
 
 
 

@@ -42,9 +42,12 @@ from .security import log_event
 User = get_user_model()
 
 GENERIC_LOGIN_ERROR = "Username/email atau password tidak valid."
-LOCKED_LOGIN_ERROR = "Akun sementara tidak dapat digunakan. Silakan coba lagi nanti."
+LOCKED_LOGIN_ERROR = GENERIC_LOGIN_ERROR
 RATE_LIMIT_LOGIN_ERROR = (
     "Terlalu banyak percobaan login. Silakan coba lagi dalam beberapa menit."
+)
+RATE_LIMIT_PASSWORD_ERROR = (
+    "Terlalu banyak percobaan perubahan password gagal. Coba lagi nanti."
 )
 RATE_LIMIT_REGISTER_ERROR = (
     "Terlalu banyak percobaan registrasi dari jaringan ini. "
@@ -245,8 +248,8 @@ def login_view(request):
         identifier = form.cleaned_data["username"].strip()
         password = form.cleaned_data["password"]
 
-        # 1) Account lockout: tolak SEBELUM verifikasi password, sehingga
-        #    password yang benar pun tidak bisa dipakai selama akun terkunci.
+        # 1) Account lockout: tolak SEBELUM verifikasi password, samakan respons
+        #    & jalankan dummy hash agar tidak membocorkan status kunci/keberadaan akun (AUD-M07).
         if known is not None and known.is_locked:
             ratelimit.login_bump(ip, identifier, user_pk=known_pk)
             log_event(
@@ -256,11 +259,11 @@ def login_view(request):
                 user=known,
                 description="Akun terkunci sementara; login ditolak.",
             )
-            error = LOCKED_LOGIN_ERROR
+            User().set_password(password)
             return render(
                 request,
                 "accounts/login.html",
-                {"form": LoginForm(), "error": error, "next": next_url},
+                {"form": LoginForm(), "error": GENERIC_LOGIN_ERROR, "next": next_url},
             )
 
         user = authenticate(request, username=identifier, password=password)
@@ -572,9 +575,8 @@ def admin_staff(request):
 @role_required(ROLE_ADMIN)
 def admin_user_add(request):
     """Tambah akun baru (Customer / Cashier / Admin) langsung dari Dashboard Admin."""
-    from .roles import ALL_ROLES, ensure_roles
+    from .roles import ALL_ROLES
 
-    ensure_roles()
     default_role = request.GET.get("role")
     if default_role not in ALL_ROLES:
         default_role = ROLE_CUSTOMER
@@ -659,9 +661,8 @@ def admin_user_manage(request, user_id):
     from django.contrib.auth import password_validation
     from django.core.exceptions import ValidationError
     from django.shortcuts import get_object_or_404
-    from .roles import ALL_ROLES, ensure_roles
+    from .roles import ALL_ROLES
 
-    ensure_roles()
     target = get_object_or_404(User, pk=user_id)
     denied = _deny_superuser_target(request, target, "admin_user_manage")
     if denied is not None:
@@ -724,12 +725,16 @@ def admin_user_manage(request, user_id):
                     messages.error(request, exc.messages[0])
                 else:
                     target.set_password(new_pw)
+                    target.force_password_expiry(save=False)
+                    target.rotate_session_nonce(save=False)
                     target.failed_login_attempts = 0
                     target.locked_until = None
                     target.save(
                         update_fields=[
                             "password",
                             "password_changed_at",
+                            "previous_password_hash",
+                            "session_nonce",
                             "failed_login_attempts",
                             "locked_until",
                         ]
@@ -765,6 +770,8 @@ def admin_user_manage(request, user_id):
                 user_obj.is_active = want_active
                 if not user_obj.is_superuser:
                     user_obj.is_staff = new_role == ROLE_ADMIN
+                if not want_active or new_role != old_role:
+                    user_obj.rotate_session_nonce(save=False)
                 user_obj.save()
                 assign_role(user_obj, new_role, exclusive=True)
                 log_event(
@@ -822,7 +829,11 @@ def admin_user_toggle(request, user_id):
         messages.error(request, "Anda tidak dapat menonaktifkan akun sendiri.")
     else:
         target.is_active = not target.is_active
-        target.save(update_fields=["is_active"])
+        fields = ["is_active"]
+        if not target.is_active:
+            target.rotate_session_nonce(save=False)
+            fields.append("session_nonce")
+        target.save(update_fields=fields)
         log_event(
             request,
             SecurityEvent.ADMIN_USER_UPDATED,
@@ -1793,36 +1804,72 @@ def admin_reports(request):
     )
 
 
+def _apply_password_change(request, form, *, source_label: str):
+    """Tangani ganti password terpadu dengan rate limit & audit kegagalan (AUD-M08)."""
+    ip = ratelimit.client_ip(request)
+    if ratelimit.password_change_blocked(request.user.pk, ip):
+        log_event(
+            request,
+            SecurityEvent.PASSWORD_CHANGED,
+            SecurityEvent.STATUS_BLOCKED,
+            user=request.user,
+            description=f"source={source_label} reason=rate_limit",
+        )
+        return False, True, RATE_LIMIT_PASSWORD_ERROR
+
+    if form.is_valid():
+        ratelimit.password_change_reset(request.user.pk, ip)
+        request.user.set_password(form.cleaned_data["new_password"])
+        request.user.save(
+            update_fields=["password", "password_changed_at", "previous_password_hash"]
+        )
+        update_session_auth_hash(request, request.user)
+        log_event(
+            request,
+            SecurityEvent.PASSWORD_CHANGED,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description=f"user_id={request.user.pk} source={source_label}",
+        )
+        return True, False, None
+
+    ratelimit.password_change_bump(request.user.pk, ip)
+    log_event(
+        request,
+        SecurityEvent.PASSWORD_CHANGED,
+        SecurityEvent.STATUS_FAILURE,
+        user=request.user,
+        description=f"source={source_label} fields={','.join(sorted(form.errors.keys()))}",
+    )
+    return (
+        False,
+        False,
+        _first_error_message(form) or "Password gagal diubah. Periksa kembali input Anda.",
+    )
+
+
 @role_required(ROLE_ADMIN)
 @never_cache
 def admin_profile_settings(request):
     """Pengaturan profil & ubah password khusus Admin tetap di dalam layout Dashboard Admin."""
     profile_form = ProfileForm(instance=request.user)
     password_form = PasswordChangeForm(request.user)
+    status_code = 200
 
     if request.method == "POST":
         form_type = request.POST.get("form_type", "profile")
         if form_type == "password":
             password_form = PasswordChangeForm(request.user, request.POST)
-            if password_form.is_valid():
-                request.user.set_password(password_form.cleaned_data["new_password"])
-                request.user.save(update_fields=["password", "password_changed_at"])
-                update_session_auth_hash(request, request.user)
-                log_event(
-                    request,
-                    SecurityEvent.PASSWORD_CHANGED,
-                    SecurityEvent.STATUS_SUCCESS,
-                    user=request.user,
-                    description=f"user_id={request.user.pk} (via pengaturan admin)",
-                )
+            ok, rate_limited, err_msg = _apply_password_change(
+                request, password_form, source_label="admin_settings"
+            )
+            if ok:
                 messages.success(request, "Password akun Admin berhasil diubah.")
                 password_form = PasswordChangeForm(request.user)
             else:
-                messages.error(
-                    request,
-                    _first_error_message(password_form)
-                    or "Password gagal diubah. Periksa kembali input Anda.",
-                )
+                messages.error(request, err_msg)
+                if rate_limited:
+                    status_code = 429
         else:
             profile_form = ProfileForm(request.POST, instance=request.user)
             if profile_form.is_valid():
@@ -1843,12 +1890,14 @@ def admin_profile_settings(request):
                     or "Perubahan profil gagal disimpan.",
                 )
 
-    return _admin_render(
+    resp = _admin_render(
         request,
         "accounts/admin/profile_settings.html",
         "settings",
         {"profile_form": profile_form, "password_form": password_form},
     )
+    resp.status_code = status_code
+    return resp
 
 
 @role_required(ROLE_CASHIER, ROLE_ADMIN)
@@ -1951,32 +2000,28 @@ def password_change(request):
     success = None
     form = PasswordChangeForm(request.user)
     expired = request.GET.get("expired") == "1" or request.user.password_expired
+    status_code = 200
 
     if request.method == "POST":
         form = PasswordChangeForm(request.user, request.POST)
-        if form.is_valid():
-            request.user.set_password(form.cleaned_data["new_password"])
-            request.user.save(update_fields=["password", "password_changed_at"])
-            # Session saat ini tetap login setelah password berubah.
-            update_session_auth_hash(request, request.user)
-            log_event(
-                request,
-                SecurityEvent.PASSWORD_CHANGED,
-                SecurityEvent.STATUS_SUCCESS,
-                user=request.user,
-                description=f"user_id={request.user.pk}",
-            )
+        ok, rate_limited, err_msg = _apply_password_change(
+            request, form, source_label="password_change"
+        )
+        if ok:
             success = "Password berhasil diubah."
             expired = False
             form = PasswordChangeForm(request.user)
         else:
-            error = _first_error_message(form) or "Password gagal diubah. Periksa kembali input Anda."
+            error = err_msg
             expired = request.user.password_expired
+            if rate_limited:
+                status_code = 429
 
     return render(
         request,
         "accounts/password_change.html",
         {"form": form, "error": error, "success": success, "expired": expired},
+        status=status_code,
     )
 
 
@@ -1986,32 +2031,23 @@ def settings_view(request):
     """Halaman Pengaturan: profil (form_type=profile) + password (form_type=password)."""
     profile_form = ProfileForm(instance=request.user)
     password_form = PasswordChangeForm(request.user)
+    status_code = 200
 
     if request.method == "POST":
         form_type = request.POST.get("form_type", "profile")
 
         if form_type == "password":
             password_form = PasswordChangeForm(request.user, request.POST)
-            if password_form.is_valid():
-                request.user.set_password(password_form.cleaned_data["new_password"])
-                request.user.save(update_fields=["password", "password_changed_at"])
-                # Sesi saat ini tetap login setelah password diganti.
-                update_session_auth_hash(request, request.user)
-                log_event(
-                    request,
-                    SecurityEvent.PASSWORD_CHANGED,
-                    SecurityEvent.STATUS_SUCCESS,
-                    user=request.user,
-                    description=f"user_id={request.user.pk} (via pengaturan)",
-                )
+            ok, rate_limited, err_msg = _apply_password_change(
+                request, password_form, source_label="settings"
+            )
+            if ok:
                 messages.success(request, "Password berhasil diubah.")
                 password_form = PasswordChangeForm(request.user)
             else:
-                messages.error(
-                    request,
-                    _first_error_message(password_form)
-                    or "Password gagal diubah. Periksa kembali input Anda.",
-                )
+                messages.error(request, err_msg)
+                if rate_limited:
+                    status_code = 429
         else:
             profile_form = ProfileForm(request.POST, instance=request.user)
             if profile_form.is_valid():
@@ -2029,6 +2065,7 @@ def settings_view(request):
         request,
         "accounts/settings.html",
         {"profile_form": profile_form, "password_form": password_form},
+        status=status_code,
     )
 
 

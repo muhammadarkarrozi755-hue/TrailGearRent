@@ -10,10 +10,12 @@ Catatan keamanan:
 """
 
 from datetime import timedelta
+import secrets
 
 from django.contrib.auth.models import AbstractUser
 from django.db import models, transaction
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 
 from config.crypto import blind_index, extract_last4, normalize_phone
 from config.fields import EncryptedCharField, EncryptedTextField
@@ -80,6 +82,20 @@ class User(AbstractUser):
         blank=True,
         help_text="Dipakai untuk menghitung masa berlaku password (PASSWORD_MAX_AGE_DAYS).",
     )
+    session_nonce = models.CharField(
+        "nonce sesi",
+        max_length=32,
+        blank=True,
+        default="",
+        editable=False,
+    )
+    previous_password_hash = models.CharField(
+        "hash password sebelumnya",
+        max_length=255,
+        blank=True,
+        default="",
+        editable=False,
+    )
 
     class Meta:
         verbose_name = "user"
@@ -123,12 +139,42 @@ class User(AbstractUser):
                 locked.locked_until = now + timedelta(
                     minutes=settings.ACCOUNT_LOCKOUT_DURATION
                 )
+                locked.session_nonce = secrets.token_hex(16)
                 newly_locked = True
 
-            locked.save(update_fields=["failed_login_attempts", "locked_until"])
+            fields = ["failed_login_attempts", "locked_until"]
+            if newly_locked:
+                fields.append("session_nonce")
+            locked.save(update_fields=fields)
             self.failed_login_attempts = locked.failed_login_attempts
             self.locked_until = locked.locked_until
+            self.session_nonce = locked.session_nonce
         return newly_locked
+
+    def rotate_session_nonce(self, save=True):
+        """Putar nonce sesi agar seluruh cookie sesi lama langsung gugur (AUD-M05)."""
+        self.session_nonce = secrets.token_hex(16)
+        if save and self.pk:
+            User.objects.filter(pk=self.pk).update(session_nonce=self.session_nonce)
+        return self.session_nonce
+
+    def get_session_auth_hash(self):
+        base_hash = super().get_session_auth_hash()
+        return salted_hmac(
+            "accounts.User.session_nonce",
+            f"{base_hash}:{self.session_nonce}",
+        ).hexdigest()
+
+    def force_password_expiry(self, save=True):
+        """Tandai password kadaluarsa agar login berikutnya memaksa rotasi (AUD-M08)."""
+        from django.conf import settings
+
+        max_age = max(int(getattr(settings, "PASSWORD_MAX_AGE_DAYS", 30)), 1)
+        expired_at = timezone.now() - timedelta(days=max_age + 1)
+        self.password_changed_at = expired_at
+        if save and self.pk:
+            User.objects.filter(pk=self.pk).update(password_changed_at=expired_at)
+        return self.password_changed_at
 
     def reset_login_lock(self):
         """Reset counter dan lepaskan lock (dipanggil saat login berhasil)."""
@@ -140,7 +186,10 @@ class User(AbstractUser):
 
     # --- Password expiry ---------------------------------------------------
     def set_password(self, raw_password):
-        """Hash password lewat Django, sekaligus catat waktu perubahan."""
+        """Hash password lewat Django, simpan hash lama (anti A->B->A), & catat waktu."""
+        old_pw = getattr(self, "password", "") or ""
+        if old_pw and not old_pw.startswith("!") and raw_password is not None:
+            self.previous_password_hash = old_pw
         super().set_password(raw_password)
         self.password_changed_at = timezone.now()
 
