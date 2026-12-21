@@ -2627,7 +2627,14 @@ class P2AppProofAndPrivacyTests(RentalTestBase):
             "default-src 'none'; sandbox",
         )
         self.assertEqual(r_file.get("X-Content-Type-Options", ""), "nosniff")
-        r_file.close()
+        from django.core.signals import request_finished
+        from django.db import close_old_connections
+
+        request_finished.disconnect(close_old_connections)
+        try:
+            r_file.close()
+        finally:
+            request_finished.connect(close_old_connections)
 
         # 3) Pembatalan pelanggan menghapus file fisik bukti pembayaran setelah commit
         with self.captureOnCommitCallbacks(execute=True):
@@ -2674,6 +2681,9 @@ class P2AppProofAndPrivacyTests(RentalTestBase):
         self.assertEqual(before_cnt, after_cnt)
 
         # 6) Rate limit unggah bukti pembayaran (HTTP 429 saat melebihi batas)
+        from django.core.cache import cache
+
+        cache.clear()
         order3 = self.make_order(quantity=1)
         for _ in range(getattr(settings, "RATE_LIMIT_UPLOAD_ATTEMPTS", 10)):
             r_ok = self.client.post(
@@ -2683,7 +2693,7 @@ class P2AppProofAndPrivacyTests(RentalTestBase):
                     "payment_proof": SimpleUploadedFile("rl.png", PNG_BYTES),
                 },
             )
-            self.assertIn(r_ok.status_code, (302, 429))
+            self.assertEqual(r_ok.status_code, 302)
         r_429 = self.client.post(
             reverse("rentals:upload_payment_proof", args=[order3.order_code]),
             {
