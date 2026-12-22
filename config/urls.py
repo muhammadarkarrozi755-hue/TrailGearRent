@@ -7,6 +7,11 @@ from django.views.generic import RedirectView
 
 from catalog import views as catalog_views
 
+# PATCH H-01 (pentest 2026-12-22): handler error proyek. Dengan DEBUG=False
+# Django memakai handler ini; bukan halaman bawaan yang menyertakan detail.
+handler404 = "config.views.safe_404"
+handler500 = "config.views.safe_500"
+
 urlpatterns = [
     path("", catalog_views.home, name="home"),
     path("", include("accounts.urls")),

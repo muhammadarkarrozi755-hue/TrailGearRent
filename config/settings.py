@@ -89,6 +89,46 @@ if DEBUG and not env_bool("DJANGO_DEV_ALLOW_DEBUG_HOSTS", False):
             "memang mesin development."
         )
 
+# ---------------------------------------------------------------------------
+# PATCH H-01 (pentest 2026-12-22) — halaman error teknis TIDAK boleh tampil
+# ---------------------------------------------------------------------------
+# Sebelumnya DEBUG=True berarti technical 500/404 Django dirender apa adanya:
+# settings lengkap (DB_HOST/DB_NAME/DB_USER/DB_SSLROOTCERT), environment,
+# absolute path, dan cuplikan kode sumber. Sekarang semua exception ditangkap
+# SafeErrorMiddleware dan diganti template 500.html/503.html/404.html.
+# Variabel ini hanya untuk sesi debugging lokal yang sadar risiko.
+TECH_ERRORS = env_bool("DJANGO_TECH_ERRORS", False)
+if IS_PRODUCTION and TECH_ERRORS:
+    raise ImproperlyConfigured(
+        "DJANGO_TECH_ERRORS=True tidak diizinkan di produksi — halaman error teknis "
+        "membocorkan konfigurasi. Matikan variabel ini."
+    )
+
+# Django secara default MENGUBAH exception menjadi halaman teknis DEBUG
+# (technical_500_response) sebelum middleware luar melihatnya. Dengan
+# propagation aktif, exception sampai ke SafeErrorMiddleware yang merender
+# halaman aman dan menulis traceback penuh ke log saja.
+DEBUG_PROPAGATE_EXCEPTIONS = env_bool("DJANGO_DEBUG_PROPAGATE_EXCEPTIONS", True)
+
+# Dipakai test suite: bila True, middleware tidak me-re-raise exception
+# (default: test suite me-re-raise agar kegagalan test tidak tertelan).
+SAFE_ERRORS_TESTING = env_bool("SAFE_ERRORS_TESTING", False)
+
+# ---------------------------------------------------------------------------
+# PATCH H-02 (pentest 2026-12-22) — backpressure beban
+# ---------------------------------------------------------------------------
+# ConcurrencyGuardMiddleware: jumlah request non-aset serentak per worker.
+# 16 slot = plafon koneksi DB per worker (<=16 koneksi aktif), jauh di bawah
+# batas peran PostgreSQL. Antrean menunggu paling lama WAIT detik; sisanya 503.
+MAX_CONCURRENT_REQUESTS = env_int("MAX_CONCURRENT_REQUESTS", 16)
+MAX_CONCURRENT_REQUESTS_WAIT = float(
+    os.environ.get("MAX_CONCURRENT_REQUESTS_WAIT", "2.0")
+)
+#: Retry-After untuk 503 karena saturasi (detik).
+RETRY_AFTER_SECONDS = env_int("RETRY_AFTER_SECONDS", 15)
+#: Retry-After untuk 503 karena DB tidak tersedia (detik).
+DB_RETRY_AFTER_SECONDS = env_int("DB_RETRY_AFTER_SECONDS", 30)
+
 
 # Application definition
 
@@ -111,6 +151,13 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    # PATCH H-01/H-02 (pentest 2026-12-22): dua guard ini harus paling luar.
+    # SafeErrorMiddleware menelan exception dan menyajikan halaman error aman
+    # (tidak ada lagi halaman DEBUG yang membocorkan settings/env/path).
+    'config.middleware.SafeErrorMiddleware',
+    # Batasi request serentak per worker -> backpressure 503 + Retry-After
+    # saat burst, bukan kehabisan koneksi PostgreSQL dan 500 massal.
+    'config.middleware.ConcurrencyGuardMiddleware',
     'django.middleware.security.SecurityMiddleware',
     # CSP native Django 6.1 — menghasilkan header Content-Security-Policy
     # (atau Report-Only selama rollout) untuk setiap respons HTML.
@@ -174,9 +221,25 @@ DATABASES = {
         "PASSWORD": os.environ.get("DB_PASSWORD", ""),
         "HOST": os.environ.get("DB_HOST", "127.0.0.1"),
         "PORT": os.environ.get("DB_PORT", "5432"),
-        "CONN_MAX_AGE": 60,
+        # CONN_MAX_AGE: 60 detik untuk semua profil. Penghematan koneksi di
+        # server development ditangani terpisah oleh _guarded_close_old_connections
+        # (lihat bawah) — CONN_MAX_AGE=0 global memutus koneksi test suite yang
+        # sedang berada di dalam blok transaksi TestCase.
+        "CONN_MAX_AGE": env_int("DB_CONN_MAX_AGE", 60),
+        "CONN_HEALTH_CHECKS": True,
         "OPTIONS": {
-            "connect_timeout": 10,
+            # Timeout koneksi pendek: kalau pool DB penuh, gagal cepat -> 503
+            # (bukan menggantung sampai worker habis).
+            "connect_timeout": env_int("DB_CONNECT_TIMEOUT", 5),
+            # Batas waktu di sisi server: satu query lambat / transaksi
+            # menggantung tidak boleh menahan koneksi sampai pool habis.
+            # psycopg meneruskan `options` ke libpq.
+            "options": os.environ.get(
+                "DB_SERVER_OPTIONS",
+                "-c statement_timeout=15000 "
+                "-c lock_timeout=5000 "
+                "-c idle_in_transaction_session_timeout=30000",
+            ),
             # Wajib TLS untuk koneksi aplikasi -> database. Tanpa ini kredensial
             # tg_user dan seluruh data (NIK, bukti bayar) lewat plaintext;
             # praktikum_modul7_ssl/03_capture_no_ssl.txt membuktikan trafiknya
