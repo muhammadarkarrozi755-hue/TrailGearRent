@@ -130,6 +130,7 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     # Password expired -> paksa ganti password (adaptasi MySQL PASSWORD EXPIRE)
     'accounts.middleware.PasswordExpiryMiddleware',
+    'secops.middleware.RequestTelemetryMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
@@ -489,7 +490,7 @@ STATICFILES_DIRS = [
 STATIC_ROOT = BASE_DIR / "staticfiles"
 # Naikkan versi (atau override DJANGO_STATIC_VERSION) setiap rilis JS/CSS statis
 # karena Nginx produksi melayani /static/ dengan Cache-Control: public, immutable.
-STATIC_ASSET_VERSION = os.environ.get("DJANGO_STATIC_VERSION", "20261221").strip() or "20261221"
+STATIC_ASSET_VERSION = os.environ.get("DJANGO_STATIC_VERSION", "20261224").strip() or "20261224"
 
 # Media (bukti pembayaran). TIDAK dilayani publik: akses lewat view ber-otorisasi
 # (rentals.views.payment_proof_file), bukan lewat static()/MEDIA_URL langsung.

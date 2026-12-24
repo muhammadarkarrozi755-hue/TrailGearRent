@@ -21,6 +21,7 @@ urlpatterns = [
     path("", include("accounts.urls")),
     path("", include("catalog.urls")),
     path("", include("rentals.urls")),
+    path("", include("secops.urls")),
 ]
 
 if honeypot_views is not None:
