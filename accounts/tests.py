@@ -3804,6 +3804,71 @@ class P2AppCryptoSettingsAndDocsTests(BaseAuthTest):
         self.assertNotIn("new_password", f_bad_cur.errors)
 
 
+class PiiAccessLogDedupTests(TestCase):
+    """Task 3: deduplikasi log_pii_access per-request dan cache 5 detik."""
+
+    def setUp(self):
+        from django.test import RequestFactory
+
+        cache.clear()
+        self.factory = RequestFactory()
+        self.staff = User.objects.create_user(
+            username="pii_staff_u",
+            email="pii_staff_u@example.com",
+            password="Staff!Pass2026_8a",
+        )
+
+    def test_same_request_deduplicated_and_cache_suppresses_repeat(self):
+        from accounts.security import log_pii_access
+
+        req1 = self.factory.get("/orders/TG-20261224-0001/")
+        first = log_pii_access(
+            req1,
+            order_code="TG-20261224-0001",
+            nik_masked="3301********0099",
+            phone_masked="0812****8899",
+            jalur="order_detail",
+            user=self.staff,
+        )
+        second_same_req = log_pii_access(
+            req1,
+            order_code="TG-20261224-0001",
+            nik_masked="3301********0099",
+            phone_masked="0812****8899",
+            jalur="order_detail",
+            user=self.staff,
+        )
+        req2 = self.factory.get("/orders/TG-20261224-0001/")
+        third_within_ttl = log_pii_access(
+            req2,
+            order_code="TG-20261224-0001",
+            nik_masked="3301********0099",
+            phone_masked="0812****8899",
+            jalur="order_detail",
+            user=self.staff,
+        )
+        other_order = log_pii_access(
+            req2,
+            order_code="TG-20261224-0002",
+            nik_masked="3301********0099",
+            phone_masked="0812****8899",
+            jalur="order_detail",
+            user=self.staff,
+        )
+
+        self.assertTrue(first)
+        self.assertFalse(second_same_req)
+        self.assertFalse(third_within_ttl)
+        self.assertTrue(other_order)
+        events = SecurityEvent.objects.filter(
+            event_type=SecurityEvent.PII_REVEALED
+        ).order_by("id")
+        self.assertEqual(events.count(), 2)
+        self.assertIn("nik=3301********0099", events[0].description)
+        self.assertIn("phone=0812****8899", events[0].description)
+        self.assertIn("jalur=order_detail", events[0].description)
+
+
 
 
 

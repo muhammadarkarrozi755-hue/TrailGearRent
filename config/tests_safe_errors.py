@@ -124,12 +124,24 @@ class SafeErrorIntegrationTests(SimpleTestCase):
 
     def test_middleware_active_for_real_view(self):
         client = Client(raise_request_exception=False)
-        with override_settings(ROOT_URLCONF=__name__, SAFE_ERRORS_TESTING=True):
+        with override_settings(
+            ROOT_URLCONF=__name__,
+            SAFE_ERRORS_TESTING=True,
+            DEBUG_PROPAGATE_EXCEPTIONS=True,
+        ):
             resp = client.get("/__boom__/")
         self.assertEqual(resp.status_code, 500)
         self.assertNotIn(b"Traceback", resp.content)
         self.assertNotIn(b"tg_vm", resp.content)
         self.assertIn(b"Terjadi gangguan pada server", resp.content)
+
+    def test_testing_exception_does_not_poison_next_client_request(self):
+        client = Client()
+        with override_settings(ROOT_URLCONF=__name__):
+            with self.assertRaises(RuntimeError):
+                client.get("/__boom__/")
+            resp_next = client.get("/tidak-ada-sama-sekali/")
+        self.assertEqual(resp_next.status_code, 404)
 
     def test_route_missing_returns_safe_404_not_debug(self):
         with override_settings(SAFE_ERRORS_TESTING=True):

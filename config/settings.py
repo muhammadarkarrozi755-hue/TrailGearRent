@@ -54,7 +54,7 @@ if not DEBUG and TECH_ERRORS:
         "DJANGO_TECH_ERRORS=True tidak diizinkan di produksi (DEBUG=False) "
         "karena halaman error teknis membocorkan konfigurasi."
     )
-DEBUG_PROPAGATE_EXCEPTIONS = env_bool("DJANGO_DEBUG_PROPAGATE_EXCEPTIONS", True)
+DEBUG_PROPAGATE_EXCEPTIONS = env_bool("DJANGO_DEBUG_PROPAGATE_EXCEPTIONS", not TESTING)
 SAFE_ERRORS_TESTING = env_bool("SAFE_ERRORS_TESTING", False)
 
 # H-02 — Backpressure per-worker & retry hint (HTTP 503).

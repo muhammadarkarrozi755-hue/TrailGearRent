@@ -271,6 +271,8 @@ class SecurityEvent(models.Model):
     ADMIN_USER_UPDATED = "ADMIN_USER_UPDATED"
     ADMIN_SECURITY_OVERRIDE = "ADMIN_SECURITY_OVERRIDE"
     ADMIN_CATALOG_UPDATED = "ADMIN_CATALOG_UPDATED"
+    PII_REVEALED = "PII_REVEALED"
+    SECURITY_CONSOLE_VIEWED = "SECURITY_CONSOLE_VIEWED"
 
     EVENT_CHOICES = [
         (REGISTER_SUCCESS, "Register berhasil"),
@@ -294,6 +296,8 @@ class SecurityEvent(models.Model):
         (ADMIN_USER_UPDATED, "Admin mengubah role/status akun"),
         (ADMIN_SECURITY_OVERRIDE, "Admin membuka blokir/reset keamanan"),
         (ADMIN_CATALOG_UPDATED, "Admin mengelola barang/kategori/stok"),
+        (PII_REVEALED, "Akses data identitas (PII)"),
+        (SECURITY_CONSOLE_VIEWED, "Membuka Security Console"),
     ]
 
     STATUS_SUCCESS = "SUCCESS"

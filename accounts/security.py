@@ -18,6 +18,7 @@ logger = logging.getLogger("trailgear.security")
 
 MAX_DESCRIPTION = 500
 MAX_USER_AGENT = 300
+PII_LOG_SUPPRESS_SECONDS = 5
 
 
 def _safe_text(value, limit):
@@ -26,6 +27,43 @@ def _safe_text(value, limit):
     # Buang karakter kontrol/newline agar satu event tetap satu baris aman di file log.
     cleaned = "".join(ch if ord(ch) >= 32 and ord(ch) != 127 else " " for ch in str(value))
     return " ".join(cleaned.split())[:limit]
+
+
+def log_pii_access(request, *, order_code, nik_masked, phone_masked, jalur, user=None):
+    """Catat akses PII secara idempoten dalam satu request & jendela 5 detik."""
+    from django.core.cache import cache
+
+    user_id = getattr(user, "pk", None)
+    already = getattr(request, "_pii_logged", None)
+    if already is None:
+        already = set()
+        try:
+            request._pii_logged = already
+        except Exception:  # pragma: no cover - request read-only
+            already = set()
+
+    fingerprint = (order_code, jalur)
+    if fingerprint in already:
+        return False
+    already.add(fingerprint)
+
+    cache_key = f"pii-log:{user_id}:{jalur}:{order_code}"
+    try:
+        if not cache.add(cache_key, 1, PII_LOG_SUPPRESS_SECONDS):
+            return False
+    except Exception:  # pragma: no cover - cache bermasalah: tetap catat
+        pass
+
+    log_event(
+        request,
+        SecurityEvent.PII_REVEALED,
+        SecurityEvent.STATUS_SUCCESS,
+        user=user,
+        description=(
+            f"order={order_code} nik={nik_masked} phone={phone_masked} jalur={jalur}"
+        ),
+    )
+    return True
 
 
 def log_event(request, event_type, status, user=None, description=""):
