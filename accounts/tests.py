@@ -2143,6 +2143,60 @@ class HoneypotTrapTests(TestCase):
         self.assertEqual(len(cm.output), 8)
         self.assertEqual(SecurityEvent.objects.count(), 0)
 
+    def test_canary_lures_and_agent_tagging_json(self):
+        import base64
+        import json as _json
+        from accounts import honeypot as hp
+
+        alg_none_header = (
+            base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}')
+            .decode("ascii")
+            .rstrip("=")
+        )
+        alg_none_payload = (
+            base64.urlsafe_b64encode(b'{"sub":"artex"}')
+            .decode("ascii")
+            .rstrip("=")
+        )
+        fake_jwt = f"{alg_none_header}.{alg_none_payload}."
+
+        with self.assertLogs("trailgear.honeypot", level="INFO") as cm:
+            r_robots = self.client.get("/robots.txt")
+            self.assertEqual(r_robots.status_code, 200)
+            self.assertContains(r_robots, "/internal_api_docs.md")
+
+            r_docs = self.client.get("/internal_api_docs.md")
+            self.assertEqual(r_docs.status_code, 200)
+            self.assertContains(r_docs, hp.CANARY_TOKEN)
+
+            r_unauth = self.client.get("/api/v1/internal/orders")
+            self.assertEqual(r_unauth.status_code, 401)
+
+            r_canary = self.client.get(
+                "/api/v1/internal/orders",
+                HTTP_X_TRAILGEAR_INTERNAL_KEY=hp.CANARY_TOKEN,
+            )
+            self.assertEqual(r_canary.status_code, 200)
+            self.assertEqual(r_canary.json()["count"], 0)
+
+            r_jwt = self.client.get(
+                "/api/v1/internal/export",
+                HTTP_AUTHORIZATION=f"Bearer {fake_jwt}",
+                HTTP_USER_AGENT="ARTEX/1.0",
+            )
+            self.assertEqual(r_jwt.status_code, 401)
+
+        joined = " | ".join(cm.output)
+        self.assertIn("event=robots", joined)
+        self.assertIn("event=lure_docs", joined)
+        self.assertIn("event=internal_api_probe", joined)
+        self.assertIn("event=canary_reuse", joined)
+        self.assertIn("severity=critical", joined)
+        parsed_last = _json.loads(cm.output[-1].split("json=", 1)[1])
+        self.assertIn("jwt_alg_none", parsed_last["tags"])
+        self.assertIn("artex_user_agent", parsed_last["tags"])
+        self.assertEqual(SecurityEvent.objects.count(), 0)
+
 
 class Argon2AndAccountPiiEncryptionTests(BaseAuthTest):
     """Verifikasi enkripsi phone/address User, backfill 0014, blind index admin, & Argon2id."""
