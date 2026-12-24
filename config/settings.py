@@ -114,6 +114,8 @@ INSTALLED_APPS = [
     'catalog',
     # App lokal: keranjang, checkout, dan pemesanan sewa
     'rentals',
+    # App lokal: Security Console & telemetri HTTP
+    'secops',
 ]
 
 MIDDLEWARE = [
@@ -378,42 +380,28 @@ LOG_DIR = BASE_DIR / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 _use_watched_log = env_bool("DJANGO_LOG_USE_WATCHED", False)
 
-_security_file_handler = (
-    {
-        # Aman untuk multi-worker Gunicorn di Ubuntu Server bersama logrotate native.
-        "class": "logging.handlers.WatchedFileHandler",
-        "filename": str(LOG_DIR / "security.log"),
-        "encoding": "utf-8",
-        "formatter": "security",
-    }
-    if _use_watched_log
-    else {
+def _make_log_handler(filename):
+    # WatchedFileHandler aman untuk multi-worker Gunicorn di Ubuntu Server bersama logrotate native.
+    if _use_watched_log:
+        return {
+            "class": "logging.handlers.WatchedFileHandler",
+            "filename": str(LOG_DIR / filename),
+            "encoding": "utf-8",
+            "formatter": "security",
+        }
+    return {
         "class": "logging.handlers.RotatingFileHandler",
-        "filename": str(LOG_DIR / "security.log"),
+        "filename": str(LOG_DIR / filename),
         "maxBytes": 5 * 1024 * 1024,
         "backupCount": 3,
         "encoding": "utf-8",
         "formatter": "security",
     }
-)
 
-_honeypot_file_handler = (
-    {
-        "class": "logging.handlers.WatchedFileHandler",
-        "filename": str(LOG_DIR / "honeypot.log"),
-        "encoding": "utf-8",
-        "formatter": "security",
-    }
-    if _use_watched_log
-    else {
-        "class": "logging.handlers.RotatingFileHandler",
-        "filename": str(LOG_DIR / "honeypot.log"),
-        "maxBytes": 5 * 1024 * 1024,
-        "backupCount": 3,
-        "encoding": "utf-8",
-        "formatter": "security",
-    }
-)
+
+_security_file_handler = _make_log_handler("security.log")
+_honeypot_file_handler = _make_log_handler("honeypot.log")
+_secops_file_handler = _make_log_handler("secops.log")
 
 LOGGING = {
     "version": 1,
@@ -429,6 +417,7 @@ LOGGING = {
     "handlers": {
         "security_file": _security_file_handler,
         "honeypot_file": _honeypot_file_handler,
+        "secops_file": _secops_file_handler,
         "console": {
             "class": "logging.StreamHandler",
             "formatter": "verbose",
@@ -445,6 +434,11 @@ LOGGING = {
             "level": "INFO",
             "propagate": False,
         },
+        "trailgear.secops": {
+            "handlers": ["secops_file", "console"],
+            "level": "INFO",
+            "propagate": False,
+        },
         "django.request": {
             "handlers": ["security_file", "console"],
             "level": "ERROR",
@@ -456,6 +450,18 @@ LOGGING = {
             "propagate": False,
         },
     },
+}
+
+# Security Console (secops) — telemetri HTTP & retensi terpisah dari audit
+SECOPS = {
+    "LOG_ENABLED": env_bool("SECOPS_LOG_ENABLED", True),
+    "HTTP_ENABLED": env_bool("SECOPS_HTTP_ENABLED", True),
+    "TELEMETRY_ENABLED": env_bool("SECOPS_TELEMETRY", True),
+    "CAPTURE_PAYLOAD": env_bool("SECOPS_CAPTURE_PAYLOAD", False),
+    "SAMPLE_GET": float(os.environ.get("SECOPS_SAMPLE_GET", "1.0")),
+    "TELEMETRY_IN_TESTS": env_bool("SECOPS_TELEMETRY_IN_TESTS", False),
+    "HTTP_RETENTION_DAYS": env_int("SECOPS_HTTP_RETENTION_DAYS", 30),
+    "PURGE_BATCH": env_int("SECOPS_PURGE_BATCH", 5000),
 }
 
 
