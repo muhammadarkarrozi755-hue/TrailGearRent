@@ -9,39 +9,44 @@ INFO_PAGES = {
         "subtitle": "Panduan alur penyewaan perlengkapan outdoor di TrailGear Rent.",
         "is_contact": False,
         "intro": (
-            "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod "
-            "tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, "
-            "quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat."
+            "Sewa alat di TrailGear Rent bisa dipesan dari rumah, lalu diambil di toko kami "
+            "di Cilacap. Ikuti tiga langkah di bawah ini. Pastikan Anda sudah punya akun "
+            "member dan membawa KTP asli saat mengambil alat."
         ),
         "sections": [
             {
                 "heading": "1. Pilih Peralatan & Jadwal Sewa",
                 "paragraphs": [
-                    "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Integer nec odio. "
-                    "Praesent libero. Sed cursus ante dapibus diam. Sed nisi. Nulla quis sem at "
-                    "nibh elementum imperdiet.",
+                    "Buka halaman Katalog, cari alat yang Anda butuhkan, lalu cek stok yang "
+                    "tersedia. Tentukan jumlah unit dan lama sewa, kemudian tambahkan ke "
+                    "keranjang. Biaya sewa dihitung dari harga per hari × jumlah hari × jumlah unit.",
                 ],
                 "bullets": [
-                    "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
-                    "Curabitur sodales ligula in libero, sed dignissim lacinia nunc.",
-                    "Fusce nec tellus sed augue semper porta mauris massa.",
+                    "Stok di katalog diperbarui langsung, jadi yang tampil adalah stok yang benar-benar siap sewa.",
+                    "Tentukan tanggal ambil dan tanggal kembali. Tanggal kembali menjadi batas pengembalian.",
+                    "Masih bingung memilih alat? Tekan tombol \"Tanya via WhatsApp\" di halaman produk.",
                 ],
             },
             {
                 "heading": "2. Checkout & Pembayaran",
                 "paragraphs": [
-                    "Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore "
-                    "eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, "
-                    "sunt in culpa qui officia deserunt mollit anim id est laborum.",
+                    "Di halaman checkout, isi nama lengkap, nomor WhatsApp, dan NIK KTP. Pilih "
+                    "metode pembayaran: transfer BCA, Mandiri, BNI, QRIS, atau tunai di toko. "
+                    "Total yang dibayar hanya biaya sewa, tanpa deposit uang.",
+                    "Kalau membayar lewat transfer, cantumkan kode booking di berita transfer, "
+                    "lalu unggah bukti pembayaran (JPG, PNG, WEBP, atau PDF, maksimal 5 MB) di "
+                    "halaman detail pesanan. Kasir akan memeriksa bukti tersebut, lalu status "
+                    "pesanan berubah dari Menunggu Pembayaran menjadi Dikonfirmasi.",
                 ],
                 "bullets": [],
             },
             {
                 "heading": "3. Pengambilan Alat di Toko",
                 "paragraphs": [
-                    "Vestibulum lacinia arcu eget nulla. Class aptent taciti sociosqu ad litora "
-                    "torquent per conubia nostra, per inceptos himenaeos. Curabitur tortor "
-                    "pellentesque nibh aenean quam.",
+                    "Datang ke toko pada tanggal ambil dan tunjukkan kode booking. Bawa KTP asli: "
+                    "KTP ini menjadi jaminan sewa dan kami simpan selama alat dipinjam. Periksa "
+                    "kelengkapan alat bersama kasir sebelum dibawa pulang. Setelah serah terima, "
+                    "status pesanan menjadi Berjalan (Diambil).",
                 ],
                 "bullets": [],
             },
@@ -55,30 +60,30 @@ INFO_PAGES = {
         "subtitle": "Langkah pendaftaran akun member TrailGear Rent dan manfaatnya.",
         "is_contact": False,
         "intro": (
-            "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Mauris ipsum nulla "
-            "metus metus, ullamcorper vel, tincidunt sed, euismod in, nibh. Quisque volutpat "
-            "condimentum velit."
+            "Untuk memesan alat, Anda perlu akun member. Pendaftarannya gratis, cukup "
+            "beberapa menit, dan bisa langsung dipakai untuk sewa pertama Anda."
         ),
         "sections": [
             {
                 "heading": "1. Registrasi Akun Online",
                 "paragraphs": [
-                    "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Nam nec ante. Sed "
-                    "lacinia, urna non tincidunt mattis, tortor neque adipiscing diam, a cursus "
-                    "ipsum ante quis turpis.",
+                    "Tekan menu Daftar, lalu isi nama depan, nama belakang, username, email, dan "
+                    "nomor WhatsApp yang aktif. Buat password minimal 8 karakter yang tidak mudah "
+                    "ditebak, lalu masuk dengan akun baru Anda.",
                 ],
                 "bullets": [
-                    "Nulla facilisi integer lacinia sollicitudin massa.",
-                    "Cras metus sed aliquet risus a tortor.",
-                    "Integer id quam morbi mi quisque nisl felis.",
+                    "Gunakan nomor WhatsApp aktif agar kasir bisa menghubungi Anda soal pesanan.",
+                    "Demi keamanan, sistem meminta Anda mengganti password secara berkala.",
+                    "Lupa password? Hubungi admin lewat WhatsApp dari halaman Masuk.",
                 ],
             },
             {
                 "heading": "2. Keuntungan Member TrailGear",
                 "paragraphs": [
-                    "Sed non quam in vel mi sit amet augue congue elementum. Morbi in ipsum sit "
-                    "amet pede facilisis laoreet. Donec lacus nunc, viverra nec, blandit vel, "
-                    "egestas et, augue.",
+                    "Member bisa memesan alat secara online, menyimpan isi keranjang, mengunggah "
+                    "bukti pembayaran, dan memantau status pesanan dari menu Pesanan Saya. Data "
+                    "pribadi seperti NIK dan nomor telepon disimpan dalam bentuk terenkripsi dan "
+                    "hanya dapat dibuka oleh staf yang berwenang.",
                 ],
                 "bullets": [],
             },
@@ -92,28 +97,32 @@ INFO_PAGES = {
         "subtitle": "Ketentuan waktu, pemeriksaan fisik alat, dan prosedur pengembalian.",
         "is_contact": False,
         "intro": (
-            "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Vestibulum ante ipsum "
-            "primis in faucibus orci luctus et ultrices posuere cubilia curae; Morbi lacinia "
-            "molestie dui."
+            "Kembalikan alat ke toko paling lambat pada tanggal kembali yang tertera di "
+            "pesanan Anda. Kasir akan memeriksa kondisi alat, menghitung denda bila ada, "
+            "lalu mengembalikan KTP Anda."
         ),
         "sections": [
             {
                 "heading": "1. Jadwal & Batas Pengembalian",
                 "paragraphs": [
-                    "Praesent blandit dolor. Sed non quam. In vel mi sit amet augue congue "
-                    "elementum. Morbi in ipsum sit amet pede facilisis laoreet.",
+                    "Alat dikembalikan langsung ke toko selama jam operasional (setiap hari, "
+                    "09:00 sampai 20:00 WIB). Keterlambatan dihitung per hari dari tanggal "
+                    "kembali yang direncanakan.",
                 ],
                 "bullets": [
-                    "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
-                    "Ut fringilla suspendisse potenti nunc feugiat mi a tellus.",
-                    "Proin quam etiam ultrices suspendisse in justo eu magna luctus.",
+                    "Denda keterlambatan Rp 10.000 per hari.",
+                    "Ingin memperpanjang sewa? Hubungi admin lewat WhatsApp sebelum tanggal kembali.",
+                    "Bersihkan alat dari tanah dan sampah sebelum dikembalikan.",
                 ],
             },
             {
                 "heading": "2. Pemeriksaan Kondisi Peralatan",
                 "paragraphs": [
-                    "Sed lectus integer euismod lacus luctus magna. Quisque cursus, metus vitae "
-                    "pharetra auctor, sem massa mattis sem, at interdum magna augue eget diam.",
+                    "Kasir memeriksa setiap alat dan mencatat kondisinya: baik, kotor, rusak "
+                    "ringan, rusak berat, atau hilang. Biaya kerusakan atau kehilangan ditetapkan "
+                    "per item sesuai hasil pemeriksaan dan ditambahkan ke total denda.",
+                    "Setelah semua denda lunas, status pesanan menjadi Selesai (Dikembalikan) "
+                    "dan KTP asli Anda dikembalikan.",
                 ],
                 "bullets": [],
             },
@@ -127,36 +136,40 @@ INFO_PAGES = {
         "subtitle": "Aturan penyewaan, jaminan identitas, serta tanggung jawab penyewa.",
         "is_contact": False,
         "intro": (
-            "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Aenean quam in "
-            "scelerisque sem at dolor. Maecenas mattis sed convallis tristique sem."
+            "Dengan memesan alat di TrailGear Rent, Anda menyetujui ketentuan berikut. "
+            "Mohon dibaca sebelum checkout."
         ),
         "sections": [
             {
                 "heading": "1. Ketentuan Umum & Jaminan",
                 "paragraphs": [
-                    "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Proin ut ligula "
-                    "vel nunc egestas porttitor. Morbi lectus risus, iaculis vel, suscipit quis, "
-                    "luctus non, massa.",
+                    "Penyewa wajib memiliki akun member dan mengisi data diri yang benar. "
+                    "Jaminan sewa berupa KTP asli milik penyewa sendiri, yang diserahkan saat "
+                    "pengambilan alat dan dikembalikan setelah pesanan selesai.",
                 ],
                 "bullets": [
-                    "Fusce ac turpis quis ligula lacinia aliquet.",
-                    "Mauris ipsum nulla metus metus, ullamcorper vel, tincidunt sed.",
-                    "Quisque volutpat condimentum velit class aptent taciti sociosqu.",
+                    "Nama dan NIK di pesanan harus sama dengan KTP yang diserahkan.",
+                    "Alat hanya boleh dipakai oleh penyewa dan rombongannya, tidak boleh disewakan ulang.",
+                    "Penyewa bertanggung jawab penuh atas alat sejak diambil hingga dikembalikan.",
                 ],
             },
             {
                 "heading": "2. Keterlambatan & Kerusakan Alat",
                 "paragraphs": [
-                    "Nam nec ante. Sed lacinia, urna non tincidunt mattis, tortor neque "
-                    "adipiscing diam, a cursus ipsum ante quis turpis. Nulla facilisi.",
+                    "Keterlambatan dikenakan denda Rp 10.000 per hari. Kerusakan atau kehilangan "
+                    "alat dikenakan biaya sesuai hasil pemeriksaan kasir. Alat yang rusak berat "
+                    "atau hilang tidak lagi tersedia untuk disewa sampai diganti atau diperbaiki. "
+                    "Seluruh denda wajib dilunasi sebelum KTP dikembalikan.",
                 ],
                 "bullets": [],
             },
             {
                 "heading": "3. Pembatalan Pesanan",
                 "paragraphs": [
-                    "Integer lacinia sollicitudin massa. Cras metus. Sed aliquet risus a tortor. "
-                    "Integer id quam. Morbi mi. Quisque nisl felis, venenatis tristique.",
+                    "Anda dapat membatalkan pesanan sendiri dari menu Pesanan Saya selama "
+                    "statusnya masih Menunggu Pembayaran. Jika pesanan sudah Dikonfirmasi, "
+                    "pembatalan hanya bisa dilakukan oleh staf, jadi hubungi admin lewat "
+                    "WhatsApp. Pesanan yang alatnya sudah diambil tidak dapat dibatalkan.",
                 ],
                 "bullets": [],
             },
@@ -170,32 +183,33 @@ INFO_PAGES = {
         "subtitle": "Mengenal lebih dekat TrailGear Rent sebagai partner petualangan Anda.",
         "is_contact": False,
         "intro": (
-            "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor "
-            "incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud "
-            "exercitation ullamco laboris."
+            "TrailGear Rent adalah tempat sewa perlengkapan camping dan pendakian di Cilacap "
+            "yang melayani wilayah Cilacap dan Banyumas. Kami ingin naik gunung dan berkemah "
+            "terasa terjangkau, tanpa harus membeli alat yang mahal."
         ),
         "sections": [
             {
                 "heading": "Cerita TrailGear Rent",
                 "paragraphs": [
-                    "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Curabitur sodales "
-                    "ligula in libero. Sed dignissim lacinia nunc. Curabitur tortor pellentesque "
-                    "nibh aenean quam in scelerisque sem at dolor.",
-                    "Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore "
-                    "eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident.",
+                    "Banyak pendaki pemula batal berangkat karena harga tenda, carrier, dan "
+                    "sleeping bag yang tinggi. TrailGear Rent hadir agar siapa pun bisa "
+                    "menyewa alat yang layak pakai dengan harga harian yang jelas.",
+                    "Semua proses dibuat mudah: pilih alat dan bayar secara online, lalu ambil "
+                    "di toko. Stok yang tampil di katalog adalah stok yang benar-benar siap "
+                    "disewa.",
                 ],
                 "bullets": [],
             },
             {
                 "heading": "Komitmen Kualitas & Perawatan Gear",
                 "paragraphs": [
-                    "Vestibulum lacinia arcu eget nulla. Class aptent taciti sociosqu ad litora "
-                    "torquent per conubia nostra, per inceptos himenaeos.",
+                    "Setiap alat diperiksa saat diserahkan dan saat dikembalikan. Alat yang "
+                    "kotor dibersihkan dan alat yang rusak diperbaiki sebelum disewakan lagi.",
                 ],
                 "bullets": [
-                    "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
-                    "Integer nec odio praesent libero sed cursus ante dapibus diam.",
-                    "Sed nisi nulla quis sem at nibh elementum imperdiet.",
+                    "Pemeriksaan kondisi alat di setiap serah terima dan pengembalian.",
+                    "Harga sewa per hari yang transparan, tanpa deposit uang.",
+                    "Data pribadi penyewa disimpan terenkripsi dan dijaga kerahasiaannya.",
                 ],
             },
         ],
@@ -208,17 +222,17 @@ INFO_PAGES = {
         "subtitle": "Hubungi tim TrailGear Rent lewat WhatsApp, email, atau kunjungi toko kami di Cilacap.",
         "is_contact": True,
         "intro": (
-            "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Butuh bantuan memilih "
-            "gear camping, konfirmasi pesanan, atau reset password akun? Hubungi kami langsung "
-            "melalui WhatsApp maupun alamat toko resmi di bawah ini."
+            "Butuh bantuan memilih gear camping, konfirmasi pesanan, perpanjangan sewa, atau "
+            "reset password akun? Hubungi kami langsung lewat WhatsApp, atau datang ke toko "
+            "di alamat di bawah ini."
         ),
         "sections": [
             {
                 "heading": "Informasi Kunjungan Toko",
                 "paragraphs": [
-                    "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Ut enim ad minim "
-                    "veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea "
-                    "commodo consequat.",
+                    "Toko buka setiap hari pukul 09:00 sampai 20:00 WIB untuk pengambilan dan "
+                    "pengembalian alat. Siapkan kode booking dan KTP asli agar proses di kasir "
+                    "lebih cepat. Pertanyaan lewat WhatsApp dibalas selama jam operasional.",
                 ],
                 "bullets": [],
             },
