@@ -8,8 +8,10 @@ Semua nilai sensitif dibaca dari backend/.env:
 """
 
 import os
+import sys
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.csp import CSP
 from dotenv import load_dotenv
 
@@ -42,7 +44,26 @@ if not SECRET_KEY:
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env_bool("DJANGO_DEBUG", False)
+TESTING = "test" in sys.argv
 ALLOW_LEGACY_PLAINTEXT_PII = env_bool("ALLOW_LEGACY_PLAINTEXT_PII", False)
+
+# H-01 — Jangan tampilkan halaman error teknis DEBUG kepada pengunjung.
+TECH_ERRORS = env_bool("DJANGO_TECH_ERRORS", False)
+if not DEBUG and TECH_ERRORS:
+    raise ImproperlyConfigured(
+        "DJANGO_TECH_ERRORS=True tidak diizinkan di produksi (DEBUG=False) "
+        "karena halaman error teknis membocorkan konfigurasi."
+    )
+DEBUG_PROPAGATE_EXCEPTIONS = env_bool("DJANGO_DEBUG_PROPAGATE_EXCEPTIONS", False)
+SAFE_ERRORS_TESTING = env_bool("SAFE_ERRORS_TESTING", False)
+
+# H-02 — Backpressure per-worker & retry hint (HTTP 503).
+MAX_CONCURRENT_REQUESTS = env_int("MAX_CONCURRENT_REQUESTS", 16)
+MAX_CONCURRENT_REQUESTS_WAIT = float(
+    os.environ.get("MAX_CONCURRENT_REQUESTS_WAIT", "2.0")
+)
+RETRY_AFTER_SECONDS = env_int("RETRY_AFTER_SECONDS", 15)
+DB_RETRY_AFTER_SECONDS = env_int("DB_RETRY_AFTER_SECONDS", 30)
 
 # Enkripsi PII level aplikasi (AES-256-GCM + HMAC-SHA256 blind index).
 FIELD_ENCRYPTION_KEYS = os.environ.get("FIELD_ENCRYPTION_KEYS", "").strip()
@@ -93,11 +114,16 @@ INSTALLED_APPS = [
     'catalog',
     # App lokal: keranjang, checkout, dan pemesanan sewa
     'rentals',
+    # App lokal: Security Console & telemetri HTTP
+    'secops',
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'django.middleware.csp.ContentSecurityPolicyMiddleware',
+    'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'config.middleware.SafeErrorMiddleware',
+    'config.middleware.ConcurrencyGuardMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -105,7 +131,7 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     # Password expired -> paksa ganti password (adaptasi MySQL PASSWORD EXPIRE)
     'accounts.middleware.PasswordExpiryMiddleware',
-    'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'secops.middleware.RequestTelemetryMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -141,8 +167,15 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # dibiarkan utuh dan tidak dipakai oleh proyek ini.
 
 DB_OPTIONS = {
-    "connect_timeout": 10,
+    "connect_timeout": env_int("DB_CONNECT_TIMEOUT", 5),
 }
+_db_server_options = os.environ.get(
+    "DB_SERVER_OPTIONS",
+    "-c statement_timeout=15000 -c lock_timeout=5000 "
+    "-c idle_in_transaction_session_timeout=30000",
+).strip()
+if _db_server_options:
+    DB_OPTIONS["options"] = _db_server_options
 _db_sslmode = os.environ.get("DB_SSLMODE", "" if DEBUG else "require").strip()
 if _db_sslmode:
     # Di produksi 2-tier (VM Web -> VM DB): gunakan require / verify-ca / verify-full
@@ -160,6 +193,7 @@ DATABASES = {
         "HOST": os.environ.get("DB_HOST", "127.0.0.1"),
         "PORT": os.environ.get("DB_PORT", "5432"),
         "CONN_MAX_AGE": env_int("DB_CONN_MAX_AGE", 60),
+        "CONN_HEALTH_CHECKS": True,
         "OPTIONS": DB_OPTIONS,
     }
 }
@@ -347,42 +381,28 @@ LOG_DIR = BASE_DIR / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 _use_watched_log = env_bool("DJANGO_LOG_USE_WATCHED", False)
 
-_security_file_handler = (
-    {
-        # Aman untuk multi-worker Gunicorn di Ubuntu Server bersama logrotate native.
-        "class": "logging.handlers.WatchedFileHandler",
-        "filename": str(LOG_DIR / "security.log"),
-        "encoding": "utf-8",
-        "formatter": "security",
-    }
-    if _use_watched_log
-    else {
+def _make_log_handler(filename):
+    # WatchedFileHandler aman untuk multi-worker Gunicorn di Ubuntu Server bersama logrotate native.
+    if _use_watched_log:
+        return {
+            "class": "logging.handlers.WatchedFileHandler",
+            "filename": str(LOG_DIR / filename),
+            "encoding": "utf-8",
+            "formatter": "security",
+        }
+    return {
         "class": "logging.handlers.RotatingFileHandler",
-        "filename": str(LOG_DIR / "security.log"),
+        "filename": str(LOG_DIR / filename),
         "maxBytes": 5 * 1024 * 1024,
         "backupCount": 3,
         "encoding": "utf-8",
         "formatter": "security",
     }
-)
 
-_honeypot_file_handler = (
-    {
-        "class": "logging.handlers.WatchedFileHandler",
-        "filename": str(LOG_DIR / "honeypot.log"),
-        "encoding": "utf-8",
-        "formatter": "security",
-    }
-    if _use_watched_log
-    else {
-        "class": "logging.handlers.RotatingFileHandler",
-        "filename": str(LOG_DIR / "honeypot.log"),
-        "maxBytes": 5 * 1024 * 1024,
-        "backupCount": 3,
-        "encoding": "utf-8",
-        "formatter": "security",
-    }
-)
+
+_security_file_handler = _make_log_handler("security.log")
+_honeypot_file_handler = _make_log_handler("honeypot.log")
+_secops_file_handler = _make_log_handler("secops.log")
 
 LOGGING = {
     "version": 1,
@@ -398,6 +418,7 @@ LOGGING = {
     "handlers": {
         "security_file": _security_file_handler,
         "honeypot_file": _honeypot_file_handler,
+        "secops_file": _secops_file_handler,
         "console": {
             "class": "logging.StreamHandler",
             "formatter": "verbose",
@@ -414,6 +435,11 @@ LOGGING = {
             "level": "INFO",
             "propagate": False,
         },
+        "trailgear.secops": {
+            "handlers": ["secops_file", "console"],
+            "level": "INFO",
+            "propagate": False,
+        },
         "django.request": {
             "handlers": ["security_file", "console"],
             "level": "ERROR",
@@ -425,6 +451,18 @@ LOGGING = {
             "propagate": False,
         },
     },
+}
+
+# Security Console (secops) — telemetri HTTP & retensi terpisah dari audit
+SECOPS = {
+    "LOG_ENABLED": env_bool("SECOPS_LOG_ENABLED", True),
+    "HTTP_ENABLED": env_bool("SECOPS_HTTP_ENABLED", True),
+    "TELEMETRY_ENABLED": env_bool("SECOPS_TELEMETRY", True),
+    "CAPTURE_PAYLOAD": env_bool("SECOPS_CAPTURE_PAYLOAD", False),
+    "SAMPLE_GET": float(os.environ.get("SECOPS_SAMPLE_GET", "1.0")),
+    "TELEMETRY_IN_TESTS": env_bool("SECOPS_TELEMETRY_IN_TESTS", False),
+    "HTTP_RETENTION_DAYS": env_int("SECOPS_HTTP_RETENTION_DAYS", 30),
+    "PURGE_BATCH": env_int("SECOPS_PURGE_BATCH", 5000),
 }
 
 
@@ -452,7 +490,7 @@ STATICFILES_DIRS = [
 STATIC_ROOT = BASE_DIR / "staticfiles"
 # Naikkan versi (atau override DJANGO_STATIC_VERSION) setiap rilis JS/CSS statis
 # karena Nginx produksi melayani /static/ dengan Cache-Control: public, immutable.
-STATIC_ASSET_VERSION = os.environ.get("DJANGO_STATIC_VERSION", "20261221").strip() or "20261221"
+STATIC_ASSET_VERSION = os.environ.get("DJANGO_STATIC_VERSION", "20261224").strip() or "20261224"
 
 # Media (bukti pembayaran). TIDAK dilayani publik: akses lewat view ber-otorisasi
 # (rentals.views.payment_proof_file), bukan lewat static()/MEDIA_URL langsung.

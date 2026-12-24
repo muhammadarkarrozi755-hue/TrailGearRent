@@ -57,6 +57,7 @@
     <h1>Terjadi gangguan pada server</h1>
     <p>Permintaan Anda belum dapat diselesaikan saat ini. Silakan coba beberapa saat lagi.</p>
     <a href="/">Kembali ke Beranda</a>
+    {% if error_ref %}<p style="font-size:12px;color:#9ca3af;margin-top:14px;">Referensi: {{ error_ref }}</p>{% endif %}
   </main>
 </body>
 </html>

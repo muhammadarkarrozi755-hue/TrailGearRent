@@ -8,6 +8,9 @@ from django.views.generic import RedirectView
 from accounts import views as accounts_views
 from catalog import views as catalog_views
 
+handler404 = "config.views.safe_404"
+handler500 = "config.views.safe_500"
+
 try:
     from accounts import honeypot as honeypot_views
 except ImportError:
@@ -18,6 +21,7 @@ urlpatterns = [
     path("", include("accounts.urls")),
     path("", include("catalog.urls")),
     path("", include("rentals.urls")),
+    path("", include("secops.urls")),
 ]
 
 if honeypot_views is not None:
@@ -34,6 +38,33 @@ if honeypot_views is not None:
         path("backup.sql", honeypot_views.probe_trap, {"trap_name": "sql-backup"}, name="honeypot-backup-sql"),
         path("dump.sql", honeypot_views.probe_trap, {"trap_name": "sql-dump"}, name="honeypot-dump-sql"),
         path("config.php.bak", honeypot_views.probe_trap, {"trap_name": "config-bak"}, name="honeypot-config-bak"),
+        path("robots.txt", honeypot_views.robots_trap, name="honeypot-robots"),
+        path("internal_api_docs.md", honeypot_views.internal_docs_trap, name="honeypot-internal-docs"),
+        path("docs/internal/", honeypot_views.internal_docs_trap, name="honeypot-docs-internal"),
+        path(
+            "api/v1/internal/orders",
+            honeypot_views.internal_api_trap,
+            {"resource": "orders"},
+            name="honeypot-internal-orders",
+        ),
+        path(
+            "api/v1/internal/orders/",
+            honeypot_views.internal_api_trap,
+            {"resource": "orders"},
+            name="honeypot-internal-orders-slash",
+        ),
+        path(
+            "api/v1/internal/export",
+            honeypot_views.internal_api_trap,
+            {"resource": "export"},
+            name="honeypot-internal-export",
+        ),
+        path(
+            "api/v1/internal/export/",
+            honeypot_views.internal_api_trap,
+            {"resource": "export"},
+            name="honeypot-internal-export-slash",
+        ),
     ]
 
 # Django Admin bawaan hanya aktif bila ENABLE_DJANGO_ADMIN=True (default: aktif di dev,

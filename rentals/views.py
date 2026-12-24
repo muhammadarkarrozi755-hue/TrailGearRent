@@ -23,7 +23,7 @@ from accounts import ratelimit
 from accounts.models import SecurityEvent
 from accounts.permissions import role_required
 from accounts.roles import ROLE_ADMIN, ROLE_CASHIER, has_role
-from accounts.security import log_event
+from accounts.security import log_event, log_pii_access
 from catalog.models import Product
 from config.crypto import blind_index, build_nik_lookup_q, build_phone_lookup_q
 
@@ -38,6 +38,16 @@ from .services import (
     ReturnValidationError,
     StockError,
 )
+
+
+def _mask_phone(value: str | None) -> str:
+    """Samarkan nomor telepon sebelum masuk ke log audit PII."""
+    s = "".join(ch for ch in str(value or "").strip() if not ch.isspace())
+    if not s:
+        return "-"
+    if len(s) >= 8:
+        return f"{s[:4]}{'*' * (len(s) - 7)}{s[-3:]}"
+    return "****"
 
 
 def _wants_json(request) -> bool:
@@ -356,6 +366,16 @@ def order_detail(request, order_code):
             description=f"order_detail ditolak order={order.order_code}",
         )
         raise PermissionDenied("Anda tidak berhak melihat pesanan ini.")
+
+    if is_staff_viewer and order.user_id != request.user.pk:
+        log_pii_access(
+            request,
+            order_code=order.order_code,
+            nik_masked=order.masked_id_card_number,
+            phone_masked=_mask_phone(order.phone_number),
+            jalur="order_detail",
+            user=request.user,
+        )
 
     return render(
         request,
@@ -766,6 +786,15 @@ def staff_order_lookup(request):
         )
         return redirect(_safe_next(request, reverse("accounts:cashier_dashboard")))
 
+    log_pii_access(
+        request,
+        order_code=order.order_code,
+        nik_masked=order.masked_id_card_number,
+        phone_masked=_mask_phone(order.phone_number),
+        jalur="staff_order_lookup",
+        user=request.user,
+    )
+
     if _wants_json(request):
         return JsonResponse(
             {
@@ -873,6 +902,16 @@ def return_inspection(request, order_code):
             "Berjalan (Diambil).",
         )
         return redirect("rentals:staff_order_list")
+
+    if order.user_id != request.user.pk:
+        log_pii_access(
+            request,
+            order_code=order.order_code,
+            nik_masked=order.masked_id_card_number,
+            phone_masked=_mask_phone(order.phone_number),
+            jalur="return_inspection",
+            user=request.user,
+        )
 
     form = ReturnInspectionForm(
         request.POST or None,

@@ -144,6 +144,16 @@ class SiteInfoAndFooterPagesTests(TestCase):
                 self.assertContains(resp, self.EXPECTED_WA_PREFIX)
                 self.assertNotContains(resp, "foresta.adv")
                 self.assertNotContains(resp, "Jl. xxx")
+                self.assertNotContains(resp, "Lorem ipsum")
+
+    def test_info_pages_reflect_real_rental_rules(self):
+        from rentals.constants import LATE_FEE_PER_DAY
+
+        fee = f"Rp {LATE_FEE_PER_DAY:,}".replace(",", ".")
+        for url_name in ("catalog:page_cara_pengembalian", "catalog:page_syarat_ketentuan"):
+            with self.subTest(url_name=url_name):
+                self.assertContains(self.client.get(reverse(url_name)), fee)
+        self.assertContains(self.client.get(reverse("catalog:page_cara_sewa")), "KTP asli")
 
     def test_home_and_auth_pages_use_unified_contacts_and_live_cart(self):
         for url in [reverse("home"), reverse("accounts:login"), reverse("accounts:register")]:

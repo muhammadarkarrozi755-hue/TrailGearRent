@@ -2143,6 +2143,60 @@ class HoneypotTrapTests(TestCase):
         self.assertEqual(len(cm.output), 8)
         self.assertEqual(SecurityEvent.objects.count(), 0)
 
+    def test_canary_lures_and_agent_tagging_json(self):
+        import base64
+        import json as _json
+        from accounts import honeypot as hp
+
+        alg_none_header = (
+            base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}')
+            .decode("ascii")
+            .rstrip("=")
+        )
+        alg_none_payload = (
+            base64.urlsafe_b64encode(b'{"sub":"artex"}')
+            .decode("ascii")
+            .rstrip("=")
+        )
+        fake_jwt = f"{alg_none_header}.{alg_none_payload}."
+
+        with self.assertLogs("trailgear.honeypot", level="INFO") as cm:
+            r_robots = self.client.get("/robots.txt")
+            self.assertEqual(r_robots.status_code, 200)
+            self.assertContains(r_robots, "/internal_api_docs.md")
+
+            r_docs = self.client.get("/internal_api_docs.md")
+            self.assertEqual(r_docs.status_code, 200)
+            self.assertContains(r_docs, hp.CANARY_TOKEN)
+
+            r_unauth = self.client.get("/api/v1/internal/orders")
+            self.assertEqual(r_unauth.status_code, 401)
+
+            r_canary = self.client.get(
+                "/api/v1/internal/orders",
+                HTTP_X_TRAILGEAR_INTERNAL_KEY=hp.CANARY_TOKEN,
+            )
+            self.assertEqual(r_canary.status_code, 200)
+            self.assertEqual(r_canary.json()["count"], 0)
+
+            r_jwt = self.client.get(
+                "/api/v1/internal/export",
+                HTTP_AUTHORIZATION=f"Bearer {fake_jwt}",
+                HTTP_USER_AGENT="ARTEX/1.0",
+            )
+            self.assertEqual(r_jwt.status_code, 401)
+
+        joined = " | ".join(cm.output)
+        self.assertIn("event=robots", joined)
+        self.assertIn("event=lure_docs", joined)
+        self.assertIn("event=internal_api_probe", joined)
+        self.assertIn("event=canary_reuse", joined)
+        self.assertIn("severity=critical", joined)
+        parsed_last = _json.loads(cm.output[-1].split("json=", 1)[1])
+        self.assertIn("jwt_alg_none", parsed_last["tags"])
+        self.assertIn("artex_user_agent", parsed_last["tags"])
+        self.assertEqual(SecurityEvent.objects.count(), 0)
+
 
 class Argon2AndAccountPiiEncryptionTests(BaseAuthTest):
     """Verifikasi enkripsi phone/address User, backfill 0014, blind index admin, & Argon2id."""
@@ -3748,6 +3802,71 @@ class P2AppCryptoSettingsAndDocsTests(BaseAuthTest):
         self.assertFalse(f_bad_cur.is_valid())
         self.assertIn("current_password", f_bad_cur.errors)
         self.assertNotIn("new_password", f_bad_cur.errors)
+
+
+class PiiAccessLogDedupTests(TestCase):
+    """Task 3: deduplikasi log_pii_access per-request dan cache 5 detik."""
+
+    def setUp(self):
+        from django.test import RequestFactory
+
+        cache.clear()
+        self.factory = RequestFactory()
+        self.staff = User.objects.create_user(
+            username="pii_staff_u",
+            email="pii_staff_u@example.com",
+            password="Staff!Pass2026_8a",
+        )
+
+    def test_same_request_deduplicated_and_cache_suppresses_repeat(self):
+        from accounts.security import log_pii_access
+
+        req1 = self.factory.get("/orders/TG-20261224-0001/")
+        first = log_pii_access(
+            req1,
+            order_code="TG-20261224-0001",
+            nik_masked="3301********0099",
+            phone_masked="0812****8899",
+            jalur="order_detail",
+            user=self.staff,
+        )
+        second_same_req = log_pii_access(
+            req1,
+            order_code="TG-20261224-0001",
+            nik_masked="3301********0099",
+            phone_masked="0812****8899",
+            jalur="order_detail",
+            user=self.staff,
+        )
+        req2 = self.factory.get("/orders/TG-20261224-0001/")
+        third_within_ttl = log_pii_access(
+            req2,
+            order_code="TG-20261224-0001",
+            nik_masked="3301********0099",
+            phone_masked="0812****8899",
+            jalur="order_detail",
+            user=self.staff,
+        )
+        other_order = log_pii_access(
+            req2,
+            order_code="TG-20261224-0002",
+            nik_masked="3301********0099",
+            phone_masked="0812****8899",
+            jalur="order_detail",
+            user=self.staff,
+        )
+
+        self.assertTrue(first)
+        self.assertFalse(second_same_req)
+        self.assertFalse(third_within_ttl)
+        self.assertTrue(other_order)
+        events = SecurityEvent.objects.filter(
+            event_type=SecurityEvent.PII_REVEALED
+        ).order_by("id")
+        self.assertEqual(events.count(), 2)
+        self.assertIn("nik=3301********0099", events[0].description)
+        self.assertIn("phone=0812****8899", events[0].description)
+        self.assertIn("jalur=order_detail", events[0].description)
 
 
 
