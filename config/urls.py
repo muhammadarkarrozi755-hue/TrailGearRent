@@ -8,6 +8,9 @@ from django.views.generic import RedirectView
 from accounts import views as accounts_views
 from catalog import views as catalog_views
 
+handler404 = "config.views.safe_404"
+handler500 = "config.views.safe_500"
+
 try:
     from accounts import honeypot as honeypot_views
 except ImportError:

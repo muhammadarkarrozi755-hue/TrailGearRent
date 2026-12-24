@@ -8,8 +8,10 @@ Semua nilai sensitif dibaca dari backend/.env:
 """
 
 import os
+import sys
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.csp import CSP
 from dotenv import load_dotenv
 
@@ -42,7 +44,26 @@ if not SECRET_KEY:
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env_bool("DJANGO_DEBUG", False)
+TESTING = "test" in sys.argv
 ALLOW_LEGACY_PLAINTEXT_PII = env_bool("ALLOW_LEGACY_PLAINTEXT_PII", False)
+
+# H-01 — Jangan tampilkan halaman error teknis DEBUG kepada pengunjung.
+TECH_ERRORS = env_bool("DJANGO_TECH_ERRORS", False)
+if not DEBUG and TECH_ERRORS:
+    raise ImproperlyConfigured(
+        "DJANGO_TECH_ERRORS=True tidak diizinkan di produksi (DEBUG=False) "
+        "karena halaman error teknis membocorkan konfigurasi."
+    )
+DEBUG_PROPAGATE_EXCEPTIONS = env_bool("DJANGO_DEBUG_PROPAGATE_EXCEPTIONS", True)
+SAFE_ERRORS_TESTING = env_bool("SAFE_ERRORS_TESTING", False)
+
+# H-02 — Backpressure per-worker & retry hint (HTTP 503).
+MAX_CONCURRENT_REQUESTS = env_int("MAX_CONCURRENT_REQUESTS", 16)
+MAX_CONCURRENT_REQUESTS_WAIT = float(
+    os.environ.get("MAX_CONCURRENT_REQUESTS_WAIT", "2.0")
+)
+RETRY_AFTER_SECONDS = env_int("RETRY_AFTER_SECONDS", 15)
+DB_RETRY_AFTER_SECONDS = env_int("DB_RETRY_AFTER_SECONDS", 30)
 
 # Enkripsi PII level aplikasi (AES-256-GCM + HMAC-SHA256 blind index).
 FIELD_ENCRYPTION_KEYS = os.environ.get("FIELD_ENCRYPTION_KEYS", "").strip()
@@ -96,6 +117,8 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    'config.middleware.SafeErrorMiddleware',
+    'config.middleware.ConcurrencyGuardMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.middleware.csp.ContentSecurityPolicyMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
@@ -141,8 +164,15 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # dibiarkan utuh dan tidak dipakai oleh proyek ini.
 
 DB_OPTIONS = {
-    "connect_timeout": 10,
+    "connect_timeout": env_int("DB_CONNECT_TIMEOUT", 5),
 }
+_db_server_options = os.environ.get(
+    "DB_SERVER_OPTIONS",
+    "-c statement_timeout=15000 -c lock_timeout=5000 "
+    "-c idle_in_transaction_session_timeout=30000",
+).strip()
+if _db_server_options:
+    DB_OPTIONS["options"] = _db_server_options
 _db_sslmode = os.environ.get("DB_SSLMODE", "" if DEBUG else "require").strip()
 if _db_sslmode:
     # Di produksi 2-tier (VM Web -> VM DB): gunakan require / verify-ca / verify-full
@@ -160,6 +190,7 @@ DATABASES = {
         "HOST": os.environ.get("DB_HOST", "127.0.0.1"),
         "PORT": os.environ.get("DB_PORT", "5432"),
         "CONN_MAX_AGE": env_int("DB_CONN_MAX_AGE", 60),
+        "CONN_HEALTH_CHECKS": True,
         "OPTIONS": DB_OPTIONS,
     }
 }
