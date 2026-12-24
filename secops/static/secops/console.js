@@ -86,7 +86,7 @@
     // Aplikasi menyimpan `identifier_hash` (bukan username) untuk sebagian
     // besar login gagal. Hash tetap berguna: ia stabil, sehingga percobaan
     // berulang terhadap akun yang sama bisa dikenali tanpa membuka identitas.
-    var identifierHash = event.attrs && event.attrs.identifier_hash;
+    var identifierHash = event.attrs && (event.attrs.identifier_hash || event.attrs.id_hash);
     if (identifierHash) {
       return "id#" + String(identifierHash).slice(0, 8) + " · hash";
     }

@@ -130,7 +130,7 @@ def health(request):
 def events(request):
     """Umpan peristiwa gabungan (audit + log), terbaru lebih dulu."""
     try:
-        limit = min(int(request.GET.get("limit", 100)), 500)
+        limit = min(max(int(request.GET.get("limit", 100)), 1), 500)
     except (TypeError, ValueError):
         limit = 100
 

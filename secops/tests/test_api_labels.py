@@ -165,3 +165,20 @@ class EventFeedLabelTests(TestCase):
 
         for path in ("/api/secops/health", "/api/secops/events", "/api/secops/detections", "/api/secops/summary"):
             self.assertEqual(self.client.post(path).status_code, 405)
+
+    def test_events_api_clamps_negative_and_zero_limit(self):
+        from accounts.roles import assign_role
+
+        U = get_user_model()
+        ensure_roles()
+        admin = U.objects.create_user(
+            username="admin_limit_clamp",
+            email="admin_limit_clamp@example.com",
+            password="Admin!Pass2026_9a",
+        )
+        assign_role(admin, ROLE_ADMIN)
+        self.client.force_login(admin)
+
+        for q in ("?limit=-5", "?limit=0", "?limit=99999"):
+            resp = self.client.get(f"/api/secops/events{q}")
+            self.assertEqual(resp.status_code, 200)

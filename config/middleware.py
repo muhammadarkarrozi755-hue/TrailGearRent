@@ -20,13 +20,18 @@ H-02 — ConcurrencyGuardMiddleware
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 import uuid
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, SuspiciousOperation
-from django.core.signals import request_finished, request_started
+from django.core.signals import (
+    got_request_exception,
+    request_finished,
+    request_started,
+)
 from django.db import close_old_connections as _django_close_old_connections
 from django.db import connections as _connections
 from django.db.utils import InterfaceError, OperationalError
@@ -41,6 +46,19 @@ _DB_ERR_LOG_MAX = 400
 
 def _error_ref() -> str:
     return uuid.uuid4().hex[:8].upper()
+
+
+def _record_last_exception(sender, request=None, **kwargs):
+    if request is not None:
+        exc = sys.exc_info()[1]
+        if exc is not None:
+            request._tg_last_exc = exc
+
+
+got_request_exception.connect(
+    _record_last_exception,
+    dispatch_uid="config.middleware.record_last_exception",
+)
 
 
 class SafeErrorMiddleware:
@@ -67,9 +85,9 @@ class SafeErrorMiddleware:
         try:
             response = self.get_response(request)
         except Http404:
-            return self._page(request, "404.html", status=404)
+            return self._page(request, "404.html", status=404, ref=_error_ref())
         except PermissionDenied:
-            return self._page(request, "403.html", status=403)
+            return self._page(request, "403.html", status=403, ref=_error_ref())
         except SuspiciousOperation as exc:
             ref = _error_ref()
             logger.warning(
@@ -107,7 +125,9 @@ class SafeErrorMiddleware:
 
     def _sanitize(self, request, response):
         """Ganti halaman teknis DEBUG yang dirender Django sebelum middleware."""
-        if not getattr(settings, "DEBUG", False):
+        if not getattr(settings, "DEBUG", False) or getattr(
+            settings, "TECH_ERRORS", False
+        ):
             return response
         if response.status_code not in (400, 403, 404, 500):
             return response
@@ -119,6 +139,20 @@ class SafeErrorMiddleware:
             return response
 
         ref = _error_ref()
+        exc = getattr(request, "_tg_last_exc", None)
+        if response.status_code == 500 and isinstance(
+            exc, (OperationalError, InterfaceError)
+        ):
+            logger.error(
+                "DB_UNAVAILABLE ref=%s path=%s %s",
+                ref,
+                request.path,
+                self._db_message(exc),
+            )
+            sanitized = self._page(request, "503.html", status=503, ref=ref)
+            sanitized["Retry-After"] = str(self.retry_after)
+            return sanitized
+
         logger.warning(
             "DEBUG_PAGE_BLOCKED ref=%s status=%s path=%s",
             ref,

@@ -190,6 +190,8 @@ class LogParser:
         if "order" in attrs:
             target["order"] = attrs.pop("order")
 
+        raw_ip = fields.get("ip")
+        ip = None if raw_ip in (None, "", "None", "null", "-") else raw_ip
         return build(
             uid=self._uid(ts, line),
             kind="log",
@@ -197,7 +199,7 @@ class LogParser:
             event_type=event_type,
             status=(fields.get("status") or "").upper(),
             actor=Actor(user_id=user_id, role=attrs.get("role", "")),
-            network=Network(ip=fields.get("ip") or None),
+            network=Network(ip=ip),
             target=target,
             attrs=attrs,
             message=_clip(desc or msg),

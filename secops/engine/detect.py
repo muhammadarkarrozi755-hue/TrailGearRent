@@ -90,7 +90,7 @@ class RuleReport:
 # ---------------------------------------------------------------- ekstraksi
 def _identifier(event: Envelope) -> str:
     attrs = event.attrs or {}
-    value = attrs.get("identifier") or attrs.get("identifier_hash")
+    value = attrs.get("identifier") or attrs.get("identifier_hash") or attrs.get("id_hash")
     if value:
         return str(value).strip("'\"")
     if event.actor.username:
@@ -112,6 +112,8 @@ def _actor(event: Envelope) -> str:
 def _key(event: Envelope, rule: Rule) -> str:
     if rule.key == "ip":
         return event.network.ip or ""
+    if rule.key == "event_type":
+        return event.event_type or "system"
     if rule.key == "ip_identifier":
         ip = event.network.ip or "-"
         ident = _identifier(event) or "-"
@@ -148,8 +150,9 @@ def _eligible(event: Envelope, rule: Rule) -> bool:
         path = _field(event, "path")
         if not any(path.startswith(prefix) for prefix in rule.path_prefixes):
             return False
+    target = event.target or {}
     for key, value in (rule.exclude_attrs or {}).items():
-        if str((event.attrs or {}).get(key) or "") == value:
+        if str((event.attrs or {}).get(key) or target.get(key) or "") == value:
             return False
     return True
 
@@ -185,7 +188,7 @@ def collapse_duplicates(
             event.actor.user_id,
             event.network.ip,
             target.get("order") or target.get("path") or "",
-            (event.attrs or {}).get("jalur") or "",
+            (event.attrs or {}).get("jalur") or target.get("jalur") or "",
             # Sinyal ikut jadi kunci: lima serangan berbeda ke path yang sama
             # dalam satu detik BUKAN duplikat. Tanpa ini, SQLi dan XSS yang
             # datang beruntun saling meniadakan dan hanya satu yang tersisa.

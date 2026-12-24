@@ -73,6 +73,15 @@ class LogParserTests(unittest.TestCase):
         self.assertEqual(env.attrs["jalur"], "order_detail")
         self.assertEqual(env.attrs["phone"], "0812****8899")
 
+    def test_ip_none_string_normalized_to_none(self):
+        line = (
+            "2026-12-24 19:37:55,577 | INFO | trailgear.security | "
+            'event=ADMIN_USER_UPDATED status=SUCCESS ip=None user_id=2 desc="action=cli"'
+        )
+        env = self.parser.parse(line)
+        assert env is not None
+        self.assertIsNone(env.network.ip)
+
     def test_csrf_dari_logger_lain_diklasifikasikan(self):
         env = self.parser.parse(CSRF_LINE)
         assert env is not None

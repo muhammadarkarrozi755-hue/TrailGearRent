@@ -41,7 +41,7 @@ def _not_found(request):
     raise Http404("nope")
 
 
-from config.urls import urlpatterns as _real_urlpatterns  # noqa: E402
+from config.urls import handler404, handler500, urlpatterns as _real_urlpatterns  # noqa: E402,F401
 
 urlpatterns = [
     path("__boom__/", _boom),
@@ -142,6 +142,26 @@ class SafeErrorIntegrationTests(SimpleTestCase):
                 client.get("/__boom__/")
             resp_next = client.get("/tidak-ada-sama-sekali/")
         self.assertEqual(resp_next.status_code, 404)
+
+    def test_error_and_503_responses_include_security_and_csp_headers(self):
+        client = Client(raise_request_exception=False)
+        with override_settings(ROOT_URLCONF=__name__, ALLOWED_HOSTS=["testserver"], DEBUG=False):
+            r500 = client.get("/__boom__/")
+            r503 = client.get("/__dbdown__/")
+        with override_settings(ROOT_URLCONF=__name__, ALLOWED_HOSTS=["testserver"], DEBUG=True):
+            r404 = client.get("/tidak-ada-sama-sekali/")
+
+        for resp in (r500, r503, r404):
+            self.assertIn("Content-Security-Policy", resp.headers)
+            self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(resp.headers.get("Referrer-Policy"), "same-origin")
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+            self.assertTrue(resp.headers.get("X-Error-Reference"))
+        self.assertEqual(r500.status_code, 500)
+        self.assertEqual(r503.status_code, 503)
+        self.assertEqual(r503.headers.get("Retry-After"), "30")
+        self.assertEqual(r404.status_code, 404)
 
     def test_route_missing_returns_safe_404_not_debug(self):
         with override_settings(SAFE_ERRORS_TESTING=True):

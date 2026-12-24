@@ -54,7 +54,7 @@ if not DEBUG and TECH_ERRORS:
         "DJANGO_TECH_ERRORS=True tidak diizinkan di produksi (DEBUG=False) "
         "karena halaman error teknis membocorkan konfigurasi."
     )
-DEBUG_PROPAGATE_EXCEPTIONS = env_bool("DJANGO_DEBUG_PROPAGATE_EXCEPTIONS", not TESTING)
+DEBUG_PROPAGATE_EXCEPTIONS = env_bool("DJANGO_DEBUG_PROPAGATE_EXCEPTIONS", False)
 SAFE_ERRORS_TESTING = env_bool("SAFE_ERRORS_TESTING", False)
 
 # H-02 — Backpressure per-worker & retry hint (HTTP 503).
@@ -119,10 +119,11 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
-    'config.middleware.SafeErrorMiddleware',
-    'config.middleware.ConcurrencyGuardMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.middleware.csp.ContentSecurityPolicyMiddleware',
+    'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'config.middleware.SafeErrorMiddleware',
+    'config.middleware.ConcurrencyGuardMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -131,7 +132,6 @@ MIDDLEWARE = [
     # Password expired -> paksa ganti password (adaptasi MySQL PASSWORD EXPIRE)
     'accounts.middleware.PasswordExpiryMiddleware',
     'secops.middleware.RequestTelemetryMiddleware',
-    'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
