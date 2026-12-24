@@ -119,7 +119,7 @@ jobs:
           "
 
       - name: Jalankan test suite PostgreSQL 18
-        run: python manage.py test accounts catalog rentals config.tests_safe_errors --noinput -v 2
+        run: python manage.py test accounts catalog rentals config.tests_safe_errors secops --noinput -v 2
 
   supply-chain:
     name: Supply chain (pip-audit, bandit, gitleaks)
@@ -141,8 +141,8 @@ jobs:
 
       - name: bandit (pola berbahaya, medium ke atas)
         run: |
-          bandit -r accounts catalog rentals config \
-            --exclude "*/tests*.py,*/migrations/*,*/management/*" \
+          bandit -r accounts catalog rentals config secops \
+            --exclude "*/tests*.py,*/tests/*,*/migrations/*,*/management/*" \
             -ll -q
 
       - name: gitleaks (rahasia di working tree)
