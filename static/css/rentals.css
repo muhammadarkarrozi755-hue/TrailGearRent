@@ -169,7 +169,9 @@
   width: 92px;
   height: 92px;
   border-radius: 10px;
-  background: var(--neutral-100) center/cover no-repeat;
+  background: var(--neutral-100);
+  object-fit: cover;
+  display: block;
   border: 1px solid var(--border);
 }
 .rt-item-main {

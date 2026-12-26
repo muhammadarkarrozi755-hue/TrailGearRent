@@ -440,16 +440,15 @@ class CheckoutTests(RentalTestBase):
 
     def test_checkout_rejects_past_pickup_date(self):
         cart = Cart.objects.create(user=self.customer)
-        services.add_item_to_cart(
-            cart, self.product, start_date=TOMORROW, duration_days=1, quantity=1
+        CartItem.objects.create(
+            cart=cart,
+            product=self.product,
+            start_date=date.today() - timedelta(days=2),
+            duration_days=1,
+            quantity=1,
         )
         self.client.force_login(self.customer)
-        self.client.post(
-            reverse("rentals:checkout"),
-            self._payload(
-                pickup_plan_date=(date.today() - timedelta(days=2)).isoformat()
-            ),
-        )
+        self.client.post(reverse("rentals:checkout"), self._payload())
         self.assertEqual(RentalOrder.objects.count(), 0)
 
     def test_order_detail_forbidden_for_other_customer(self):
@@ -551,10 +550,19 @@ class StockMutationTests(RentalTestBase):
 
     def test_return_restores_stock(self):
         order = self.make_order(quantity=2)
+        order.pickup_plan_date = date.today()
+        order.return_plan_date = date.today() + timedelta(days=1)
+        order.save(update_fields=["pickup_plan_date", "return_plan_date"])
         services.set_order_status(order, RentalOrder.Status.DIKONFIRMASI)
         services.set_order_status(order, RentalOrder.Status.DIAMBIL)
-        services.set_order_status(
-            order, RentalOrder.Status.KEMBALI, actor=self.cashier
+        item = order.items.first()
+        services.complete_return(
+            order,
+            actor=self.cashier,
+            actual_return_date=date.today(),
+            item_conditions={
+                item.pk: {"condition": item.Condition.BAIK, "damage_fee": 0}
+            },
         )
 
         self.product.refresh_from_db()
@@ -607,11 +615,16 @@ class StaffActionTests(RentalTestBase):
         response = self.client.post(
             reverse(
                 "rentals:staff_order_action", args=[order.order_code, "confirm"]
-            )
+            ),
+            follow=True,
         )
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 200)
         order.refresh_from_db()
         self.assertEqual(order.status, RentalOrder.Status.DIKONFIRMASI)
+        self.assertContains(
+            response,
+            f"Pesanan {order.order_code} kini berstatus {RentalOrder.Status.DIKONFIRMASI.label}.",
+        )
         self.product.refresh_from_db()
         self.assertEqual(self.product.available_stock, 1)
 
@@ -687,6 +700,7 @@ class StaffActionTests(RentalTestBase):
         response = self.client.get(reverse("rentals:staff_order_list"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, order.order_code)
+        self.assertNotContains(response, "Dashboard Admin")
 
     def test_admin_dashboard_lists_open_orders(self):
         order = self.make_order()
@@ -694,6 +708,9 @@ class StaffActionTests(RentalTestBase):
         response = self.client.get(reverse("accounts:admin_dashboard"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, order.order_code)
+        response = self.client.get(reverse("rentals:staff_order_list"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Dashboard Admin")
 
 
 # ---------------------------------------------------------------------------
@@ -709,6 +726,9 @@ FAKE_TEXT = b"<?php system($_GET['cmd']); ?>"
 class PaymentProofTests(RentalTestBase):
     def setUp(self):
         super().setUp()
+        from django.core.cache import cache
+
+        cache.clear()
         self.media_root = tempfile.mkdtemp(prefix="tg-proof-")
         self.media_override = override_settings(MEDIA_ROOT=self.media_root)
         self.media_override.enable()
@@ -783,7 +803,8 @@ class PaymentProofTests(RentalTestBase):
         old_path = self.order.payment_proof.path
         self.assertTrue(os.path.isfile(old_path))
 
-        self.do_upload(name="second.png", content=PNG_BYTES)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.do_upload(name="second.png", content=PNG_BYTES)
         self.order.refresh_from_db()
         self.assertTrue(self.order.payment_proof.name.endswith(".png"))
         self.assertFalse(os.path.isfile(old_path))
@@ -1066,7 +1087,8 @@ class ReturnInspectionTests(RentalTestBase):
         response = self.client.get(self.inspection_url(order))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Terlambat 3 hari")
-        self.assertContains(response, order.id_card_number)
+        self.assertContains(response, order.masked_id_card_number)
+        self.assertNotContains(response, order.id_card_number)
         self.assertContains(response, order.phone_number)
 
     # ---- mutasi stok per kondisi --------------------------------------
@@ -1432,7 +1454,7 @@ class StaffOrderLookupTests(RentalTestBase):
 
     def test_lookup_by_exact_code_redirects_to_order_detail(self):
         self.client.force_login(self.cashier)
-        res = self.client.get(
+        res = self.client.post(
             reverse("rentals:staff_order_lookup"), {"q": self.order.order_code}
         )
         self.assertRedirects(
@@ -1442,9 +1464,10 @@ class StaffOrderLookupTests(RentalTestBase):
     def test_lookup_extracts_code_from_qr_url(self):
         self.client.force_login(self.cashier)
         qr_payload = f"https://trailgearrent.com/orders/{self.order.order_code}/"
-        res = self.client.get(
+        res = self.client.post(
             reverse("rentals:staff_order_lookup"),
-            {"q": qr_payload, "format": "json"},
+            {"q": qr_payload},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(res.status_code, 200)
         data = res.json()
@@ -1455,31 +1478,45 @@ class StaffOrderLookupTests(RentalTestBase):
 
     def test_lookup_by_nik_16_digits(self):
         self.client.force_login(self.cashier)
-        res = self.client.get(
+        res = self.client.post(
             reverse("rentals:staff_order_lookup"),
-            {"q": "3301234567890099", "format": "json"},
+            {"q": "3301234567890099"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.json()["order_code"], self.order.order_code)
+        data = res.json()
+        self.assertEqual(data["order_code"], self.order.order_code)
+        self.assertEqual(data["id_card_number"], "3301********0099")
+        self.assertNotIn("3301234567890099", res.content.decode("utf-8"))
+
+    def test_order_detail_masks_nik_while_active(self):
+        self.client.force_login(self.customer)
+        res = self.client.get(
+            reverse("rentals:order_detail", args=[self.order.order_code])
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertContains(res, "3301********0099")
+        self.assertNotContains(res, "3301234567890099")
 
     def test_lookup_not_found_returns_404_json(self):
         self.client.force_login(self.cashier)
-        res = self.client.get(
+        res = self.client.post(
             reverse("rentals:staff_order_lookup"),
-            {"q": "TG-99999999-ZZZZ", "format": "json"},
+            {"q": "TG-99999999-ZZZZ"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(res.status_code, 404)
         self.assertFalse(res.json()["ok"])
 
     def test_customer_and_anonymous_blocked_from_lookup(self):
-        res_anon = self.client.get(
+        res_anon = self.client.post(
             reverse("rentals:staff_order_lookup"), {"q": self.order.order_code}
         )
         self.assertEqual(res_anon.status_code, 302)
         self.assertIn("/login/", res_anon.url)
 
         self.client.force_login(self.customer)
-        res_cust = self.client.get(
+        res_cust = self.client.post(
             reverse("rentals:staff_order_lookup"), {"q": self.order.order_code}
         )
         self.assertEqual(res_cust.status_code, 403)
@@ -1607,4 +1644,1317 @@ class MakerCheckerSeparationTests(RentalTestBase):
                 status=SecurityEvent.STATUS_BLOCKED,
             ).exists()
         )
+
+
+class PiiEncryptionAndMaskingTests(RentalTestBase):
+    """Pengujian enkripsi AES-256-GCM, rotasi kunci, tamper detection, & auto-masking NIK."""
+
+    def test_rental_order_pii_stored_as_aes_gcm_ciphertext_in_sql(self):
+        from django.db import connection
+
+        order = self.make_order(user=self.customer)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT phone_number, id_card_number, phone_hash, phone_last4, "
+                "id_card_hash, id_card_last4 FROM rentals_rental_order WHERE id = %s",
+                [order.pk],
+            )
+            raw_phone, raw_nik, p_hash, p_last4, n_hash, n_last4 = cursor.fetchone()
+
+        self.assertTrue(raw_phone.startswith("enc:v2:"))
+        self.assertTrue(raw_nik.startswith("enc:v2:"))
+        self.assertNotIn("081234567890", raw_phone)
+        self.assertNotIn("3301234567890001", raw_nik)
+        self.assertEqual(len(p_hash), 64)
+        self.assertEqual(len(n_hash), 64)
+        self.assertEqual(p_last4, "7890")
+        self.assertEqual(n_last4, "0001")
+
+        order.refresh_from_db()
+        self.assertEqual(order.id_card_number, "3301234567890001")
+        self.assertEqual(order.masked_id_card_number, "3301********0001")
+
+    def test_tamper_detection_and_key_rotation(self):
+        import base64
+        import os
+        from django.db import connection
+        from django.test import override_settings
+        from config.crypto import DecryptionError, decrypt_value, encrypt_value
+
+        k1 = "k1:" + base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
+        k2 = "k2:" + base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
+
+        with override_settings(FIELD_ENCRYPTION_KEYS=k1):
+            order = self.make_order(user=self.customer)
+            ctx = "rentals.rentalorder.id_card_number"
+            tok = encrypt_value("3301234567890001", context=ctx)
+            self.assertTrue(tok.startswith("enc:v2:k1:"))
+            self.assertEqual(decrypt_value(tok, context=ctx), "3301234567890001")
+
+            # Tidak ada bypass is_encrypted(): token enc:v2 tetap dienkripsi sebagai teks biasa
+            re_tok = encrypt_value(tok, context="accounts.user.address")
+            self.assertNotEqual(re_tok, tok)
+            self.assertEqual(decrypt_value(re_tok, context="accounts.user.address"), tok)
+
+            # Konteks AAD berbeda wajib gagal
+            with self.assertRaises(DecryptionError):
+                decrypt_value(tok, context="accounts.user.address")
+
+            prefix, ver_kid_payload = tok.split(":", 1)
+            ver, kid, payload = ver_kid_payload.split(":", 2)
+            tampered_char = "A" if payload[-1] != "A" else "B"
+            tampered = f"{prefix}:{ver}:{kid}:{payload[:-1]}{tampered_char}"
+            with self.assertRaises(DecryptionError):
+                decrypt_value(tampered, context=ctx)
+            with self.assertRaises(DecryptionError):
+                decrypt_value(f"{prefix}:{ver}:k999:{payload}", context=ctx)
+
+        with override_settings(FIELD_ENCRYPTION_KEYS=f"{k2},{k1}"):
+            order.refresh_from_db()
+            self.assertEqual(order.id_card_number, "3301234567890001")
+
+            order2 = self.make_order(user=self.customer)
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT id_card_number FROM rentals_rental_order WHERE id = %s",
+                    [order2.pk],
+                )
+                raw_nik2 = cursor.fetchone()[0]
+            self.assertTrue(raw_nik2.startswith("enc:v2:k2:"))
+
+        with override_settings(FIELD_ENCRYPTION_KEYS=k2):
+            with self.assertRaises(DecryptionError):
+                RentalOrder.objects.get(pk=order.pk)
+
+    def test_fail_closed_validation_when_keys_missing_in_prod(self):
+        from config.crypto import load_field_hash_pepper, parse_field_encryption_keys
+
+        with self.assertRaises(RuntimeError):
+            parse_field_encryption_keys("", debug=False, secret_key="prod-secret")
+        with self.assertRaises(RuntimeError):
+            load_field_hash_pepper("", debug=False, secret_key="prod-secret")
+        with self.assertRaises(RuntimeError):
+            parse_field_encryption_keys("k1:shortkey", debug=False, secret_key="prod-secret")
+
+    def test_auto_masking_on_zero_fine_return(self):
+        from django.db import connection
+
+        order = self.make_order(user=self.customer)
+        order.pickup_plan_date = date.today() - timedelta(days=2)
+        order.return_plan_date = date.today()
+        order.save(update_fields=["pickup_plan_date", "return_plan_date"])
+        services.set_order_status(order, RentalOrder.Status.DIKONFIRMASI, actor=self.cashier)
+        services.set_order_status(order, RentalOrder.Status.DIAMBIL, actor=self.cashier)
+
+        item_conditions = {
+            item.pk: {"condition": "BAIK", "damage_fee": 0}
+            for item in order.items.all()
+        }
+        services.complete_return(
+            order,
+            self.cashier,
+            actual_return_date=date.today(),
+            item_conditions=item_conditions,
+        )
+        order.refresh_from_db()
+        self.assertEqual(order.id_card_number, "3301********0001")
+        self.assertEqual(order.id_card_hash, "")
+        self.assertEqual(order.id_card_last4, "0001")
+        self.assertIsNotNone(order.id_card_masked_at)
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT id_card_number FROM rentals_rental_order WHERE id = %s",
+                [order.pk],
+            )
+            raw_after = cursor.fetchone()[0]
+        self.assertTrue(raw_after.startswith("enc:v2:"))
+        self.assertNotIn("0001", raw_after)
+
+        self.client.force_login(self.cashier)
+        res_lookup = self.client.post(
+            reverse("rentals:staff_order_lookup"),
+            {"q": "3301234567890001"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(res_lookup.status_code, 404)
+        res_cust = self.client.post(
+            reverse("accounts:cashier_customers"), {"q": "0001"}
+        )
+        self.assertContains(res_cust, self.customer.username)
+
+    def test_auto_masking_waits_for_fine_settlement(self):
+        order = self.make_order(user=self.customer)
+        order.pickup_plan_date = date.today() - timedelta(days=5)
+        order.return_plan_date = date.today() - timedelta(days=2)
+        order.save(update_fields=["pickup_plan_date", "return_plan_date"])
+        services.set_order_status(order, RentalOrder.Status.DIKONFIRMASI, actor=self.cashier)
+        services.set_order_status(order, RentalOrder.Status.DIAMBIL, actor=self.cashier)
+
+        item_conditions = {
+            item.pk: {"condition": "BAIK", "damage_fee": 0}
+            for item in order.items.all()
+        }
+        services.complete_return(
+            order,
+            self.cashier,
+            actual_return_date=date.today(),
+            item_conditions=item_conditions,
+        )
+        order.refresh_from_db()
+        self.assertEqual(order.id_card_number, "3301234567890001")
+        self.assertEqual(len(order.id_card_hash), 64)
+        self.assertIsNone(order.id_card_masked_at)
+
+        services.settle_fine(order, self.cashier)
+        order.refresh_from_db()
+        self.assertEqual(order.id_card_number, "3301********0001")
+        self.assertEqual(order.id_card_hash, "")
+        self.assertIsNotNone(order.id_card_masked_at)
+
+    def test_auto_masking_on_cancel_paths(self):
+        order1 = self.make_order(user=self.customer)
+        services.cancel_order_by_customer(order1, self.customer)
+        order1.refresh_from_db()
+        self.assertEqual(order1.id_card_number, "3301********0001")
+        self.assertEqual(order1.id_card_hash, "")
+        self.assertIsNotNone(order1.id_card_masked_at)
+
+        order2 = self.make_order(user=self.customer)
+        services.set_order_status(order2, RentalOrder.Status.DIBATALKAN, actor=self.cashier)
+        order2.refresh_from_db()
+        self.assertEqual(order2.id_card_number, "3301********0001")
+        self.assertEqual(order2.id_card_hash, "")
+        self.assertIsNotNone(order2.id_card_masked_at)
+
+    def test_backfill_migrations_are_idempotent_and_encrypt_legacy_plaintext(self):
+        import importlib
+        from django.apps import apps
+        from django.contrib.admin.sites import AdminSite
+        from django.db import connection
+        from django.test import RequestFactory
+        from rentals.admin import RentalOrderAdmin
+
+        order = self.make_order(user=self.customer)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE rentals_rental_order SET phone_number = %s, id_card_number = %s, "
+                "phone_hash = '', phone_last4 = '', id_card_hash = '', id_card_last4 = '', "
+                "status = %s, fine_payment_status = %s WHERE id = %s",
+                [
+                    "+6281299998888",
+                    "3301555566667777",
+                    RentalOrder.Status.KEMBALI,
+                    RentalOrder.FinePaymentStatus.TIDAK_ADA_DENDA,
+                    order.pk,
+                ],
+            )
+
+        mod_order = importlib.import_module("rentals.migrations.0007_backfill_encrypted_order_pii")
+        with override_settings(ALLOW_LEGACY_PLAINTEXT_PII=True):
+            mod_order.backfill_order_pii(apps, None)
+            mod_order.backfill_order_pii(apps, None)
+
+        order.refresh_from_db()
+        self.assertEqual(order.phone_number, "+6281299998888")
+        self.assertEqual(order.id_card_number, "3301********7777")
+        self.assertEqual(order.phone_last4, "8888")
+        self.assertEqual(order.id_card_last4, "7777")
+        self.assertEqual(order.id_card_hash, "")
+        self.assertIsNotNone(order.id_card_masked_at)
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT phone_number, id_card_number FROM rentals_rental_order WHERE id = %s",
+                [order.pk],
+            )
+            raw_p, raw_n = cursor.fetchone()
+        self.assertTrue(raw_p.startswith("enc:v2:"))
+        self.assertTrue(raw_n.startswith("enc:v2:"))
+
+        ra = RentalOrderAdmin(RentalOrder, AdminSite())
+        req = RequestFactory().get("/admin/rentals/rentalorder/")
+        req.user = self.cashier
+        qs, _ = ra.get_search_results(req, RentalOrder.objects.all(), "081299998888")
+        self.assertIn(order, qs)
+
+
+class P0PiiCryptoRegressionTests(RentalTestBase):
+    """Regresi P0 AUD-H01: blokir decryption oracle T9-R1, transplantasi AAD, & migrasi v1->v2."""
+
+    def test_decryption_oracle_t9_r1_blocked_for_v2_and_v1_ciphertexts(self):
+        import base64
+        import os
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from django.conf import settings as dj_settings
+        from django.db import connection
+        from config.crypto import LEGACY_V1_AAD, parse_field_encryption_keys
+
+        victim_order = self.make_order(user=self.customer)
+        with connection.cursor() as cur:
+            cur.execute(
+                "SELECT id_card_number FROM rentals_rental_order WHERE id = %s",
+                [victim_order.pk],
+            )
+            raw_v2 = cur.fetchone()[0]
+        self.assertTrue(raw_v2.startswith("enc:v2:"))
+
+        entries = parse_field_encryption_keys(
+            dj_settings.FIELD_ENCRYPTION_KEYS,
+            debug=dj_settings.DEBUG,
+            secret_key=dj_settings.SECRET_KEY,
+        )
+        kid, key_bytes = entries[0]
+        nonce = os.urandom(12)
+        ct = AESGCM(key_bytes).encrypt(nonce, b"3301234567890001", LEGACY_V1_AAD)
+        raw_v1 = f"enc:v1:{kid}:" + base64.urlsafe_b64encode(nonce + ct).decode("ascii")
+
+        attacker = User.objects.create_user(
+            username="oracle_att", email="oracle_att@example.com", password="Rahasia#123"
+        )
+        assign_role(attacker, ROLE_CUSTOMER)
+        self.client.force_login(attacker)
+
+        for probe in (raw_v2, raw_v1):
+            self.client.post(
+                reverse("accounts:settings"),
+                {
+                    "form_type": "profile",
+                    "first_name": "Oracle",
+                    "last_name": "Probe",
+                    "email": attacker.email,
+                    "phone_number": "081234000111",
+                    "address": probe,
+                },
+            )
+            page = self.client.get(reverse("accounts:settings"))
+            html = page.content.decode("utf-8")
+            self.assertNotIn("3301234567890001", html)
+            self.assertIn(probe, html)
+            with connection.cursor() as cur:
+                cur.execute(
+                    "SELECT address FROM accounts_user WHERE id = %s",
+                    [attacker.pk],
+                )
+                stored = cur.fetchone()[0]
+            self.assertTrue(stored.startswith("enc:v2:"))
+            self.assertNotEqual(stored, probe)
+
+    def test_cross_field_ciphertext_transplant_rejected(self):
+        from django.db import connection
+        from config.crypto import DecryptionError
+
+        order = self.make_order(user=self.customer)
+        with connection.cursor() as cur:
+            cur.execute(
+                "SELECT id_card_number, phone_number FROM rentals_rental_order WHERE id = %s",
+                [order.pk],
+            )
+            raw_nik, raw_phone = cur.fetchone()
+
+            cur.execute(
+                "UPDATE accounts_user SET address = %s WHERE id = %s",
+                [raw_nik, self.customer.pk],
+            )
+        with self.assertRaises(DecryptionError):
+            User.objects.get(pk=self.customer.pk)
+
+        # Transplantasi antar kolom dalam model yang sama juga ditolak
+        with connection.cursor() as cur:
+            cur.execute(
+                "UPDATE rentals_rental_order SET id_card_number = %s WHERE id = %s",
+                [raw_phone, order.pk],
+            )
+        with self.assertRaises(DecryptionError):
+            RentalOrder.objects.get(pk=order.pk)
+
+    def test_order_v1_backward_compat_and_migration_0008_idempotent(self):
+        import base64
+        import importlib
+        import os
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from django.apps import apps
+        from django.conf import settings as dj_settings
+        from django.db import connection
+        from config.crypto import LEGACY_V1_AAD, parse_field_encryption_keys
+
+        order = self.make_order(user=self.customer)
+        entries = parse_field_encryption_keys(
+            dj_settings.FIELD_ENCRYPTION_KEYS,
+            debug=dj_settings.DEBUG,
+            secret_key=dj_settings.SECRET_KEY,
+        )
+        kid, key_bytes = entries[0]
+        cipher = AESGCM(key_bytes)
+
+        def make_v1(text):
+            nonce = os.urandom(12)
+            ct = cipher.encrypt(nonce, text.encode("utf-8"), LEGACY_V1_AAD)
+            return f"enc:v1:{kid}:" + base64.urlsafe_b64encode(nonce + ct).decode("ascii")
+
+        with connection.cursor() as cur:
+            cur.execute(
+                "UPDATE rentals_rental_order SET phone_number = %s, id_card_number = %s WHERE id = %s",
+                [make_v1("081900001111"), make_v1("3301888877776666"), order.pk],
+            )
+
+        order.refresh_from_db()
+        self.assertEqual(order.phone_number, "081900001111")
+        self.assertEqual(order.id_card_number, "3301888877776666")
+
+        mod_0008 = importlib.import_module("rentals.migrations.0008_reencrypt_order_pii_v2")
+        mod_0008.reencrypt_order_pii_v2(apps, None)
+        mod_0008.reencrypt_order_pii_v2(apps, None)
+
+        order.refresh_from_db()
+        self.assertEqual(order.phone_number, "081900001111")
+        self.assertEqual(order.id_card_number, "3301888877776666")
+        with connection.cursor() as cur:
+            cur.execute(
+                "SELECT phone_number, id_card_number FROM rentals_rental_order WHERE id = %s",
+                [order.pk],
+            )
+            rp, rn = cur.fetchone()
+        self.assertTrue(rp.startswith("enc:v2:"))
+        self.assertTrue(rn.startswith("enc:v2:"))
+
+
+class P1CheckoutAndConcurrencyTests(RentalTestBase):
+    """Regresi P1 AUD-H02 (kunci jadwal checkout) & AUD-H09 (atomik checkout/cart merge)."""
+
+    def test_aud_h02_checkout_ignores_tampered_return_plan_date_and_enforces_overdue_fine(self):
+        cart = Cart.objects.create(user=self.customer)
+        services.add_item_to_cart(
+            cart, self.product, start_date=TOMORROW, duration_days=1, quantity=1
+        )
+        expected_return = TOMORROW + timedelta(days=2)
+        self.client.force_login(self.customer)
+
+        res = self.client.post(
+            reverse("rentals:checkout"),
+            {
+                "full_name": "Budi Santoso",
+                "phone_number": "081234567890",
+                "id_card_type": "KTP",
+                "id_card_number": "3301234567890001",
+                "pickup_plan_date": (TOMORROW + timedelta(days=30)).isoformat(),
+                "return_plan_date": (TOMORROW + timedelta(days=365)).isoformat(),
+                "payment_method": "TRANSFER_BCA",
+                "notes": "",
+            },
+        )
+        self.assertEqual(res.status_code, 302)
+        order = RentalOrder.objects.get(user=self.customer)
+        self.assertEqual(order.pickup_plan_date, TOMORROW)
+        self.assertEqual(order.return_plan_date, expected_return)
+        overdue_days, overdue_fine = services.calculate_overdue(
+            order, TOMORROW + timedelta(days=100)
+        )
+        self.assertGreater(overdue_days, 90)
+        self.assertGreater(overdue_fine, 0)
+
+    def test_aud_h02_stale_past_cart_item_blocked_at_checkout(self):
+        cart = Cart.objects.create(user=self.customer)
+        CartItem.objects.create(
+            cart=cart,
+            product=self.product,
+            start_date=date.today() - timedelta(days=1),
+            duration_days=1,
+            quantity=1,
+        )
+        self.assertTrue(services.cart_is_valid(cart))
+        self.client.force_login(self.customer)
+        res = self.client.post(
+            reverse("rentals:checkout"),
+            {
+                "full_name": "Budi Santoso",
+                "phone_number": "081234567890",
+                "id_card_type": "KTP",
+                "id_card_number": "3301234567890001",
+                "payment_method": "TRANSFER_BCA",
+                "notes": "",
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(RentalOrder.objects.count(), 0)
+
+    def test_review_stale_cart_uses_timezone_localdate_not_naive_utc_today(self):
+        from unittest.mock import patch
+
+        cart = Cart.objects.create(user=self.customer)
+        # Item bertanggal hari ini menurut OS, tapi WIB localdate sudah keesokan harinya
+        CartItem.objects.create(
+            cart=cart,
+            product=self.product,
+            start_date=date.today(),
+            duration_days=1,
+            quantity=1,
+        )
+        wib_next_day = date.today() + timedelta(days=1)
+        with patch("rentals.services.timezone.localdate", return_value=wib_next_day):
+            self.assertTrue(services.cart_is_valid(cart))
+            with self.assertRaises(StockError):
+                services.create_order_from_cart(
+                    cart,
+                    self.customer,
+                    {
+                        "full_name": "Budi Santoso",
+                        "phone_number": "081234567890",
+                        "id_card_type": RentalOrder.IdCardType.KTP,
+                        "id_card_number": "3301234567890001",
+                    },
+                )
+
+    def test_aud_h09_create_order_from_cart_is_atomic_and_rejects_second_call_on_empty_cart(self):
+        cart = Cart.objects.create(user=self.customer)
+        services.add_item_to_cart(
+            cart, self.product, start_date=TOMORROW, duration_days=1, quantity=1
+        )
+        payload = {
+            "full_name": "Budi Santoso",
+            "phone_number": "081234567890",
+            "id_card_type": RentalOrder.IdCardType.KTP,
+            "id_card_number": "3301234567890001",
+            "pickup_plan_date": TOMORROW + timedelta(days=10),
+            "return_plan_date": TOMORROW + timedelta(days=90),
+        }
+        order1 = services.create_order_from_cart(cart, self.customer, payload)
+        self.assertEqual(order1.pickup_plan_date, TOMORROW)
+        self.assertEqual(order1.return_plan_date, TOMORROW + timedelta(days=2))
+        with self.assertRaises(CartError):
+            services.create_order_from_cart(cart, self.customer, payload)
+        self.assertEqual(RentalOrder.objects.count(), 1)
+
+    def test_aud_h09_upload_payment_proof_preserves_old_file_if_transaction_rolls_back(self):
+        from unittest.mock import patch
+
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xff\xff?"
+            b"\x00\x05\xfe\x02\xfeA\x89\x9e\x1c\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        tmpdir = tempfile.mkdtemp(prefix="tg_proof_p1_")
+        try:
+            with override_settings(MEDIA_ROOT=tmpdir):
+                order = self.make_order(user=self.customer)
+                self.client.force_login(self.customer)
+                upload_url = reverse("rentals:upload_payment_proof", args=[order.order_code])
+
+                r1 = self.client.post(
+                    upload_url,
+                    {
+                        "payment_method": RentalOrder.PaymentMethod.TRANSFER_BCA,
+                        "payment_proof": SimpleUploadedFile("p1.png", png_bytes, content_type="image/png"),
+                    },
+                )
+                self.assertEqual(r1.status_code, 302)
+                order.refresh_from_db()
+                old_name = order.payment_proof.name
+                self.assertTrue(order.payment_proof.storage.exists(old_name))
+
+                with patch("rentals.views.log_event", side_effect=RuntimeError("simulated crash")):
+                    with self.assertRaises(RuntimeError):
+                        self.client.post(
+                            upload_url,
+                            {
+                                "payment_method": RentalOrder.PaymentMethod.TRANSFER_BCA,
+                                "payment_proof": SimpleUploadedFile("p2.png", png_bytes, content_type="image/png"),
+                            },
+                        )
+
+                # File bukti lama wajib tetap utuh saat transaksi rollback (Review Focus #3)
+                self.assertTrue(order.payment_proof.storage.exists(old_name))
+                order.refresh_from_db()
+                self.assertEqual(order.payment_proof.name, old_name)
+
+                # Saat transaksi sukses & commit, file lama dibersihkan via on_commit
+                with self.captureOnCommitCallbacks(execute=True):
+                    r3 = self.client.post(
+                        upload_url,
+                        {
+                            "payment_method": RentalOrder.PaymentMethod.TRANSFER_BCA,
+                            "payment_proof": SimpleUploadedFile("p3.png", png_bytes, content_type="image/png"),
+                        },
+                    )
+                self.assertEqual(r3.status_code, 302)
+                self.assertFalse(order.payment_proof.storage.exists(old_name))
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_aud_h08_rental_order_admin_blocks_status_tampering_add_and_delete(self):
+        order = self.make_order(user=self.admin_user)
+        self.client.force_login(self.admin_user)
+
+        self.assertEqual(self.client.get("/admin/rentals/rentalorder/add/").status_code, 403)
+        self.assertEqual(
+            self.client.get(f"/admin/rentals/rentalorder/{order.pk}/delete/").status_code,
+            403,
+        )
+
+        res = self.client.post(
+            f"/admin/rentals/rentalorder/{order.pk}/change/",
+            {
+                "full_name": order.full_name,
+                "phone_number": order.phone_number,
+                "status": RentalOrder.Status.KEMBALI,
+                "grand_total": 0,
+                "notes": "Updated note only",
+                "return_notes": "",
+                "items-TOTAL_FORMS": "1",
+                "items-INITIAL_FORMS": "1",
+                "items-MIN_NUM_FORMS": "0",
+                "items-MAX_NUM_FORMS": "0",
+                "items-0-id": str(order.items.first().pk),
+                "items-0-order": str(order.pk),
+            },
+        )
+        self.assertIn(res.status_code, (200, 302))
+        order.refresh_from_db()
+        self.assertEqual(order.status, RentalOrder.Status.MENUNGGU_PEMBAYARAN)
+        self.assertEqual(order.grand_total, 25000 * 2 * 2)
+
+    def test_low_04_upload_payment_proof_deletes_orphan_new_file_when_db_update_fails(self):
+        import os
+        import shutil
+        import tempfile
+        from unittest.mock import patch
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.db import DatabaseError
+        from django.test import override_settings
+
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xff\xff?"
+            b"\x00\x05\xfe\x02\xfeA\x89\x19\x88\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        tmpdir = tempfile.mkdtemp(prefix="tg_low04_proof_")
+        try:
+            with override_settings(MEDIA_ROOT=tmpdir):
+                order = self.make_order(user=self.customer)
+                self.client.force_login(self.customer)
+                upload_url = reverse("rentals:upload_payment_proof", args=[order.order_code])
+
+                r1 = self.client.post(
+                    upload_url,
+                    {
+                        "payment_method": RentalOrder.PaymentMethod.TRANSFER_BCA,
+                        "payment_proof": SimpleUploadedFile("p1.png", png_bytes, content_type="image/png"),
+                    },
+                )
+                self.assertEqual(r1.status_code, 302)
+                order.refresh_from_db()
+                old_name = order.payment_proof.name
+                old_path = order.payment_proof.path
+                self.assertTrue(os.path.isfile(old_path))
+
+                # 1) SQL UPDATE gagal SETELAH FileField.pre_save menulis file baru -> file baru dihapus, lama tetap utuh
+                with patch.object(
+                    RentalOrder, "_do_update", side_effect=DatabaseError("simulated DB update crash")
+                ):
+                    with self.assertRaises(DatabaseError):
+                        self.client.post(
+                            upload_url,
+                            {
+                                "payment_method": RentalOrder.PaymentMethod.QRIS,
+                                "payment_proof": SimpleUploadedFile("p2.png", png_bytes, content_type="image/png"),
+                            },
+                        )
+
+                self.assertTrue(os.path.isfile(old_path))
+                proof_files = [
+                    os.path.join(root, f)
+                    for root, _, files in os.walk(tmpdir)
+                    for f in files
+                ]
+                self.assertEqual(len(proof_files), 1)
+                self.assertEqual(os.path.normpath(proof_files[0]), os.path.normpath(old_path))
+
+                # 2) storage.save gagal sebelum menulis (_committed=False) -> bukti lama tetap utuh
+                with patch.object(
+                    order.payment_proof.storage, "save", side_effect=OSError("disk full")
+                ):
+                    with self.assertRaises(OSError):
+                        self.client.post(
+                            upload_url,
+                            {
+                                "payment_method": RentalOrder.PaymentMethod.QRIS,
+                                "payment_proof": SimpleUploadedFile("p3.png", png_bytes, content_type="image/png"),
+                            },
+                        )
+                self.assertTrue(os.path.isfile(old_path))
+
+                # 3) Ganti metode saja tanpa file baru (current_name == old_name) + log_event crash -> bukti lama tetap utuh
+                with patch("rentals.views.log_event", side_effect=RuntimeError("log crash")):
+                    with self.assertRaises(RuntimeError):
+                        self.client.post(
+                            upload_url,
+                            {"payment_method": RentalOrder.PaymentMethod.TRANSFER_BNI},
+                        )
+                self.assertTrue(os.path.isfile(old_path))
+                order.refresh_from_db()
+                self.assertEqual(order.payment_proof.name, old_name)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+class P1ErrorAndFrontendRegressionTests(TestCase):
+    """Regresi Task 8 (AUD-M01, FUNC-01, FUNC-02)."""
+
+    def test_aud_m01_disallowed_host_returns_400_not_500(self):
+        from django.test import RequestFactory, override_settings
+        from rentals.context_processors import cart_summary
+
+        req = RequestFactory().get("/")
+        self.assertEqual(cart_summary(req), {"cart_items_count": 0})
+
+        with override_settings(DEBUG=False, ALLOWED_HOSTS=["127.0.0.1"]):
+            resp = self.client.get("/", HTTP_HOST="evil.example.com")
+            self.assertEqual(resp.status_code, 400)
+
+    def test_func_01_main_js_does_not_hijack_login_link_to_relative_html(self):
+        from pathlib import Path
+        from django.conf import settings
+
+        content = (Path(settings.BASE_DIR) / "static/assets/js/main.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("login.html", content)
+        self.assertNotIn(".login-link", content)
+
+    def test_func_02_date_pickers_do_not_use_utc_to_iso_string(self):
+        from pathlib import Path
+        from django.conf import settings
+
+        for rel in ("static/assets/js/catalog.js", "static/assets/js/rentals.js"):
+            content = (Path(settings.BASE_DIR) / rel).read_text(encoding="utf-8")
+            self.assertNotIn("toISOString(", content, f"Masih ada toISOString di {rel}")
+            self.assertIn("getFullYear", content, f"Belum memakai format lokal di {rel}")
+
+
+class P2DbHardeningTests(RentalTestBase):
+    """Pengujian P2 Database Hardening (AUD-H12, AUD-H13)."""
+
+    def test_aud_h12_maker_checker_db_trigger_blocks_self_return_at_sql_level(self):
+        from django.db import DatabaseError, connection, transaction
+
+        if connection.vendor != "postgresql":
+            self.skipTest("Trigger database Maker-Checker hanya aktif di PostgreSQL.")
+
+        order = self.make_order(user=self.customer, status=RentalOrder.Status.DIAMBIL)
+
+        with self.assertRaises(DatabaseError) as ctx:
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "UPDATE rentals_rental_order SET returned_by_staff_id = %s WHERE id = %s",
+                        [self.customer.pk, order.pk],
+                    )
+
+        sqlstate = getattr(getattr(ctx.exception, "__cause__", None), "sqlstate", None)
+        self.assertEqual(sqlstate, "42501")
+        self.assertIn("Maker-Checker Violation", str(ctx.exception))
+
+        # Checker berbeda tetap diizinkan pada level SQL
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE rentals_rental_order SET returned_by_staff_id = %s WHERE id = %s",
+                    [self.cashier.pk, order.pk],
+                )
+        order.refresh_from_db()
+        self.assertEqual(order.returned_by_staff_id, self.cashier.pk)
+
+        # Reset NULL tetap diizinkan
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE rentals_rental_order SET returned_by_staff_id = NULL WHERE id = %s",
+                    [order.pk],
+                )
+        order.refresh_from_db()
+        self.assertIsNone(order.returned_by_staff_id)
+
+    def test_aud_h12_hardening_sql_transfers_owners_and_enforces_append_only(self):
+        from pathlib import Path
+        from django.conf import settings
+        from django.db import DatabaseError, connection, transaction
+
+        sql_path = Path(settings.BASE_DIR) / "scripts" / "pg_hardening_p2.sql"
+        sql_script = sql_path.read_text(encoding="utf-8")
+
+        if connection.vendor != "postgresql":
+            self.skipTest("Script hardening PostgreSQL hanya dijalankan di PostgreSQL.")
+
+        # Idempoten: eksekusi dua kali tanpa error
+        with connection.cursor() as cursor:
+            cursor.execute(sql_script)
+            cursor.execute(sql_script)
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT count(*)
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                JOIN pg_roles r ON r.oid = c.relowner
+                WHERE n.nspname = 'public'
+                  AND c.relkind IN ('r', 'p', 'S')
+                  AND r.rolname <> 'postgres'
+                """
+            )
+            non_postgres_owned = cursor.fetchone()[0]
+        self.assertEqual(non_postgres_owned, 0)
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM pg_database d,
+                         aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) a
+                    WHERE d.datname = current_database()
+                      AND a.grantee = 0
+                )
+                """
+            )
+            public_has_db_priv = cursor.fetchone()[0]
+        self.assertFalse(public_has_db_priv)
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT tgname
+                FROM pg_trigger t
+                JOIN pg_class c ON c.oid = t.tgrelid
+                WHERE c.relname = 'rentals_rental_order'
+                  AND NOT t.tgisinternal
+                  AND t.tgname = 'trg_enforce_maker_checker_order'
+                """
+            )
+            self.assertIsNotNone(cursor.fetchone())
+
+        audit_tables = (
+            "accounts_securityevent",
+            "catalog_inventory_log",
+            "django_admin_log",
+        )
+        with connection.cursor() as cursor:
+            for tbl in audit_tables:
+                cursor.execute(
+                    "SELECT has_table_privilege('tg_user', %s, 'SELECT'), "
+                    "has_table_privilege('tg_user', %s, 'INSERT'), "
+                    "has_table_privilege('tg_user', %s, 'UPDATE'), "
+                    "has_table_privilege('tg_user', %s, 'DELETE'), "
+                    "has_table_privilege('tg_user', %s, 'TRUNCATE')",
+                    [tbl, tbl, tbl, tbl, tbl],
+                )
+                can_sel, can_ins, can_upd, can_del, can_trunc = cursor.fetchone()
+                self.assertTrue(can_sel, f"tg_user harus bisa SELECT pada {tbl}")
+                self.assertTrue(can_ins, f"tg_user harus bisa INSERT pada {tbl}")
+                self.assertFalse(can_upd, f"tg_user tidak boleh UPDATE pada {tbl}")
+                self.assertFalse(can_del, f"tg_user tidak boleh DELETE pada {tbl}")
+                self.assertFalse(can_trunc, f"tg_user tidak boleh TRUNCATE pada {tbl}")
+
+        order = self.make_order(user=self.customer, status=RentalOrder.Status.DIAMBIL)
+
+        # Verifikasi nyata sebagai role tg_user di level SQL
+        try:
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute("SET LOCAL ROLE tg_user")
+                    cursor.execute("SELECT count(*) FROM accounts_user")
+                    self.assertGreaterEqual(cursor.fetchone()[0], 1)
+
+                    # Trigger Maker-Checker tetap aktif & dapat dieksekusi saat berjalan sebagai tg_user
+                    with self.assertRaises(DatabaseError) as trig_ctx:
+                        with transaction.atomic():
+                            cursor.execute(
+                                "UPDATE rentals_rental_order SET returned_by_staff_id = %s WHERE id = %s",
+                                [self.customer.pk, order.pk],
+                            )
+                    self.assertEqual(
+                        getattr(getattr(trig_ctx.exception, "__cause__", None), "sqlstate", None),
+                        "42501",
+                    )
+
+                    for tbl in audit_tables:
+                        with self.assertRaises(DatabaseError) as ctx:
+                            with transaction.atomic():
+                                cursor.execute(f"DELETE FROM {tbl}")
+                        sqlstate = getattr(getattr(ctx.exception, "__cause__", None), "sqlstate", None)
+                        self.assertEqual(sqlstate, "42501")
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute("RESET ROLE")
+
+
+class P2AppRentalsHardeningTests(RentalTestBase):
+    """Pengujian P2-App Task 4: POST add_to_cart, Maker-Checker cancel, batas tanggal/denda (AUD-M02, AUD-M03, AUD-M12)."""
+
+    def test_aud_m02_add_to_cart_rejects_get_requests(self):
+        self.client.force_login(self.customer)
+        res = self.client.get(
+            reverse("rentals:add_to_cart", args=[self.product.slug]),
+            {"tgl": TOMORROW.isoformat(), "durasi": 1, "qty": 1},
+        )
+        self.assertEqual(res.status_code, 405)
+        self.assertEqual(Cart.objects.count(), 0)
+        self.assertEqual(CartItem.objects.count(), 0)
+
+    def test_aud_m03_maker_cannot_self_cancel_confirmed_order_and_set_order_status_blocks_kembali(self):
+        # 1) Pesanan milik kasir yang sudah DIKONFIRMASI tidak boleh dibatalkan sendiri oleh kasir (Maker)
+        order = self.make_order(user=self.cashier, quantity=1)
+        services.set_order_status(
+            order, RentalOrder.Status.DIKONFIRMASI, actor=self.admin_user
+        )
+        with self.assertRaises(services.MakerCheckerViolationError):
+            services.set_order_status(
+                order, RentalOrder.Status.DIBATALKAN, actor=self.cashier
+            )
+        order.refresh_from_db()
+        self.assertEqual(order.status, RentalOrder.Status.DIKONFIRMASI)
+
+        # Checker berbeda (admin_user) boleh membatalkan
+        services.set_order_status(
+            order, RentalOrder.Status.DIBATALKAN, actor=self.admin_user
+        )
+        order.refresh_from_db()
+        self.assertEqual(order.status, RentalOrder.Status.DIBATALKAN)
+
+        # 2) set_order_status tidak boleh langsung melompat ke KEMBALI (wajib complete_return)
+        order2 = self.make_order(user=self.customer, quantity=1)
+        services.set_order_status(
+            order2, RentalOrder.Status.DIKONFIRMASI, actor=self.cashier
+        )
+        services.set_order_status(
+            order2, RentalOrder.Status.DIAMBIL, actor=self.cashier
+        )
+        with self.assertRaises(OrderTransitionError):
+            services.set_order_status(
+                order2, RentalOrder.Status.KEMBALI, actor=self.admin_user
+            )
+
+    def test_aud_m12_far_future_date_and_huge_damage_fee_rejected(self):
+        from .forms import ReturnInspectionForm
+
+        # 1) Batas maksimal booking di masa depan (MAX_BOOKING_ADVANCE_DAYS = 365)
+        cart = Cart.objects.create(user=self.customer)
+        for bad_date in (date(9999, 12, 31), date.today() + timedelta(days=366)):
+            with self.assertRaises(CartError):
+                services.add_item_to_cart(
+                    cart,
+                    self.product,
+                    start_date=bad_date,
+                    duration_days=1,
+                    quantity=1,
+                )
+        services.add_item_to_cart(
+            cart, self.product, start_date=TOMORROW, duration_days=1, quantity=1
+        )
+        with self.assertRaises(CartError):
+            services.update_cart_schedule(
+                cart, date.today() + timedelta(days=366), 1
+            )
+
+        # 2) Biaya kerusakan melebihi MAX_DAMAGE_FEE ditolak bersih oleh form & service
+        order = self.make_order(user=self.customer, quantity=1)
+        order.pickup_plan_date = date.today() - timedelta(days=1)
+        order.return_plan_date = date.today()
+        order.save(update_fields=["pickup_plan_date", "return_plan_date"])
+        services.set_order_status(
+            order, RentalOrder.Status.DIKONFIRMASI, actor=self.cashier
+        )
+        services.set_order_status(
+            order, RentalOrder.Status.DIAMBIL, actor=self.cashier
+        )
+        item = order.items.first()
+
+        form = ReturnInspectionForm(
+            data={
+                "actual_return_date": date.today().isoformat(),
+                f"condition_{item.pk}": item.Condition.RUSAK_RINGAN,
+                f"damage_{item.pk}": 3_000_000_000,
+                "confirmed": "on",
+            },
+            order=order,
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn(f"damage_{item.pk}", form.errors)
+
+        with self.assertRaises(services.ReturnValidationError):
+            services.complete_return(
+                order,
+                actor=self.admin_user,
+                actual_return_date=date.today(),
+                item_conditions={
+                    item.pk: {
+                        "condition": item.Condition.RUSAK_RINGAN,
+                        "damage_fee": 3_000_000_000,
+                    }
+                },
+            )
+
+
+class P2AppProofAndPrivacyTests(RentalTestBase):
+    """Pengujian P2-App Task 5: upload/PDF/sandbox bukti bayar & privasi NIK (AUD-M13, AUD-M14)."""
+
+    def setUp(self):
+        super().setUp()
+        from django.core.cache import cache
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.media_root = tempfile.mkdtemp(prefix="tg-m13-")
+        self.media_override = override_settings(MEDIA_ROOT=self.media_root)
+        self.media_override.enable()
+        self.addCleanup(self.media_override.disable)
+        self.addCleanup(shutil.rmtree, self.media_root, True)
+
+    def test_aud_m13_pdf_javascript_rejected_proof_served_sandboxed_and_cancel_cleans_file(self):
+        import os
+        from django.conf import settings
+        from django.core.exceptions import ValidationError
+        from .validators import validate_payment_proof
+
+        # 1) PDF berisi token aktif (/JavaScript, /OpenAction, /AA, /Launch) ditolak
+        for token in (b"/JavaScript", b"/JS", b"/OpenAction", b"/AA", b"/Launch"):
+            bad_pdf = SimpleUploadedFile(
+                "evil.pdf",
+                b"%PDF-1.4\n1 0 obj << " + token + b" (alert(1)) >>\n%%EOF",
+            )
+            with self.assertRaises(ValidationError, msg=f"Token {token!r} harus ditolak"):
+                validate_payment_proof(bad_pdf)
+
+        # 2) Valid bukti dilayani no-store + Content-Security-Policy: default-src 'none'; sandbox
+        order = self.make_order(quantity=1)
+        self.client.force_login(self.customer)
+        r_up = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("bukti.png", PNG_BYTES),
+            },
+        )
+        self.assertEqual(r_up.status_code, 302)
+        order.refresh_from_db()
+        proof_path = order.payment_proof.path
+        self.assertTrue(os.path.isfile(proof_path))
+
+        r_file = self.client.get(
+            reverse("rentals:payment_proof", args=[order.order_code])
+        )
+        self.assertEqual(r_file.status_code, 200)
+        self.assertIn("no-store", r_file.get("Cache-Control", ""))
+        self.assertEqual(
+            r_file.get("Content-Security-Policy", ""),
+            "default-src 'none'; sandbox",
+        )
+        self.assertEqual(r_file.get("X-Content-Type-Options", ""), "nosniff")
+        from django.core.signals import request_finished
+        from django.db import close_old_connections
+
+        request_finished.disconnect(close_old_connections)
+        try:
+            r_file.close()
+        finally:
+            request_finished.connect(close_old_connections)
+
+        # 3) Pembatalan pelanggan menghapus file fisik bukti pembayaran setelah commit
+        with self.captureOnCommitCallbacks(execute=True):
+            r_cancel = self.client.post(
+                reverse("rentals:customer_cancel_order", args=[order.order_code])
+            )
+        self.assertEqual(r_cancel.status_code, 302)
+        order.refresh_from_db()
+        self.assertFalse(order.has_payment_proof())
+        self.assertFalse(os.path.exists(proof_path))
+
+        # 4) Pembatalan staf via service juga menghapus file bukti
+        order2 = self.make_order(quantity=1)
+        self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order2.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("bukti2.png", PNG_BYTES),
+            },
+        )
+        order2.refresh_from_db()
+        proof_path2 = order2.payment_proof.path
+        self.assertTrue(os.path.isfile(proof_path2))
+        with self.captureOnCommitCallbacks(execute=True):
+            services.set_order_status(
+                order2, RentalOrder.Status.DIBATALKAN, actor=self.cashier
+            )
+        order2.refresh_from_db()
+        self.assertFalse(order2.has_payment_proof())
+        self.assertFalse(os.path.exists(proof_path2))
+
+        # 5) Switch ke CASH tanpa file tidak menulis PAYMENT_PROOF_UPLOADED size=0
+        order_cash = self.make_order(quantity=1)
+        before_cnt = SecurityEvent.objects.filter(
+            event_type=SecurityEvent.PAYMENT_PROOF_UPLOADED
+        ).count()
+        self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order_cash.order_code]),
+            {"payment_method": "CASH"},
+        )
+        after_cnt = SecurityEvent.objects.filter(
+            event_type=SecurityEvent.PAYMENT_PROOF_UPLOADED
+        ).count()
+        self.assertEqual(before_cnt, after_cnt)
+
+        # 6) Rate limit unggah bukti pembayaran (HTTP 429 saat melebihi batas)
+        from django.core.cache import cache
+
+        cache.clear()
+        order3 = self.make_order(quantity=1)
+        for _ in range(getattr(settings, "RATE_LIMIT_UPLOAD_ATTEMPTS", 10)):
+            r_ok = self.client.post(
+                reverse("rentals:upload_payment_proof", args=[order3.order_code]),
+                {
+                    "payment_method": "TRANSFER_BCA",
+                    "payment_proof": SimpleUploadedFile("rl.png", PNG_BYTES),
+                },
+            )
+            self.assertEqual(r_ok.status_code, 302)
+        r_429 = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order3.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("rl_over.png", PNG_BYTES),
+            },
+        )
+        self.assertEqual(r_429.status_code, 429)
+
+    def test_aud_m14_lookup_is_post_only_pii_pages_never_cache_and_return_inspection_masks_nik(self):
+        # Siapkan order dengan NIK unik + order pelanggan kedua untuk memastikan GET ?q tidak memfilter
+        other_user = User.objects.create_user(
+            username="lain_m14", email="lain_m14@example.com", password="ValidPass#2026"
+        )
+        assign_role(other_user, ROLE_CUSTOMER)
+        order_other = self.make_order(quantity=1, user=other_user)
+        order = self.make_order(quantity=1, user=self.customer)
+        order.pickup_plan_date = date.today()
+        order.return_plan_date = date.today() + timedelta(days=2)
+        order.save(update_fields=["pickup_plan_date", "return_plan_date"])
+        services.set_order_status(order, RentalOrder.Status.DIKONFIRMASI, actor=self.cashier)
+        services.set_order_status(order, RentalOrder.Status.DIAMBIL, actor=self.cashier)
+
+        # 1) staff_order_lookup wajib POST (GET -> 405)
+        self.client.force_login(self.cashier)
+        r_get = self.client.get(
+            reverse("rentals:staff_order_lookup"), {"q": "3301234567890001"}
+        )
+        self.assertEqual(r_get.status_code, 405)
+
+        r_post = self.client.post(
+            reverse("rentals:staff_order_lookup"),
+            {"q": "3301234567890001"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(r_post.status_code, 200)
+        payload = r_post.json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["order_code"], order.order_code)
+        self.assertEqual(payload["id_card_number"], "3301********0001")
+
+        # 2) Halaman return inspection menyamarkan NIK (tidak menampilkan 16 digit mentah)
+        r_ret = self.client.get(
+            reverse("rentals:return_inspection", args=[order.order_code])
+        )
+        self.assertEqual(r_ret.status_code, 200)
+        self.assertContains(r_ret, "3301********0001")
+        self.assertNotContains(r_ret, "3301234567890001")
+
+        # 3) cashier_customers POST form & mengabaikan ?q= pada GET
+        r_cust_get = self.client.get(
+            reverse("accounts:cashier_customers"), {"q": "3301234567890001"}
+        )
+        self.assertEqual(r_cust_get.status_code, 200)
+        self.assertIn("no-store", r_cust_get.get("Cache-Control", ""))
+        self.assertContains(r_cust_get, 'method="post"')
+        self.assertContains(r_cust_get, other_user.username)
+        self.assertNotContains(r_cust_get, f"?tab=active&q=")
+
+        # 4) Halaman PII memakai Cache-Control: no-store
+        self.client.force_login(self.customer)
+        cart, _ = Cart.objects.get_or_create(user=self.customer)
+        services.add_item_to_cart(cart, self.product2, start_date=TOMORROW, duration_days=1, quantity=1)
+        for url in (
+            reverse("rentals:order_detail", args=[order.order_code]),
+            reverse("rentals:checkout"),
+            reverse("accounts:dashboard"),
+            reverse("accounts:transaction_list"),
+        ):
+            r_page = self.client.get(url)
+            self.assertEqual(r_page.status_code, 200, url)
+            self.assertIn("no-store", r_page.get("Cache-Control", ""), url)
+        _ = order_other
+
+
+class DbConstraintsAndProofSha256Tests(RentalTestBase):
+    """Pengujian DB CHECK constraints, anti-reuse SHA-256 bukti pembayaran, dan CI workflow."""
+
+    def setUp(self):
+        super().setUp()
+        from django.core.cache import cache
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.media_root = tempfile.mkdtemp(prefix="tg-sha256-")
+        self.media_override = override_settings(MEDIA_ROOT=self.media_root)
+        self.media_override.enable()
+        self.addCleanup(self.media_override.disable)
+        self.addCleanup(shutil.rmtree, self.media_root, True)
+
+    def test_product_check_constraints_enforce_stock_and_price_bounds(self):
+        from django.db import IntegrityError, transaction
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Product.objects.filter(pk=self.product.pk).update(available_stock=99)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Product.objects.filter(pk=self.product.pk).update(available_stock=-1)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Product.objects.filter(pk=self.product.pk).update(total_stock=-1)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Product.objects.filter(pk=self.product.pk).update(price_per_day=-1)
+
+    def test_order_check_constraints_enforce_date_and_fine_bounds(self):
+        from django.db import IntegrityError, transaction
+
+        order = self.make_order(quantity=1)
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                RentalOrder.objects.filter(pk=order.pk).update(
+                    return_plan_date=order.pickup_plan_date - timedelta(days=1)
+                )
+
+        for field in ("total_fine", "damage_fine", "overdue_fine", "grand_total"):
+            with self.subTest(field=field):
+                with self.assertRaises(IntegrityError):
+                    with transaction.atomic():
+                        RentalOrder.objects.filter(pk=order.pk).update(**{field: -100})
+
+    def test_payment_proof_sha256_blocks_cross_order_reuse_and_clears_on_cancel_or_reject(self):
+        import hashlib
+        from django.db import IntegrityError, transaction
+
+        proof_bytes = PNG_BYTES + b"-unique-receipt-01"
+        expected_hash = hashlib.sha256(proof_bytes).hexdigest()
+
+        order1 = self.make_order(quantity=1)
+        order2 = self.make_order(quantity=1)
+        order3 = self.make_order(quantity=1)
+
+        self.client.force_login(self.customer)
+
+        # 1) Upload pertama berhasil dan menyimpan SHA-256
+        r1 = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order1.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("bukti1.png", proof_bytes),
+            },
+        )
+        self.assertEqual(r1.status_code, 302)
+        order1.refresh_from_db()
+        self.assertEqual(order1.payment_proof_sha256, expected_hash)
+
+        # 2) Unggah ulang file yang sama pada pesanan yang SAMA diizinkan
+        r1_re = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order1.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("bukti1b.png", proof_bytes),
+            },
+        )
+        self.assertEqual(r1_re.status_code, 302)
+
+        # 3) Unggah file yang sama pada pesanan BERBEDA ditolak (400 + audit log)
+        r_dup = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order2.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("dup.png", proof_bytes),
+            },
+        )
+        self.assertEqual(r_dup.status_code, 400)
+        order2.refresh_from_db()
+        self.assertFalse(order2.has_payment_proof())
+        self.assertEqual(order2.payment_proof_sha256, "")
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=self.customer,
+                event_type=SecurityEvent.PAYMENT_PROOF_REJECTED,
+                status=SecurityEvent.STATUS_BLOCKED,
+                description__contains="alasan=duplikat",
+            ).exists()
+        )
+
+        # 4) Constraint unik DB mencegah dua pesanan aktif memiliki hash sama
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                RentalOrder.objects.filter(pk=order2.pk).update(
+                    payment_proof_sha256=expected_hash
+                )
+
+        # 5) Penolakan bukti mengosongkan hash -> boleh dipakai ulang di order2
+        services.reject_payment_proof(order1, actor=self.cashier, reason="Buram")
+        order1.refresh_from_db()
+        self.assertEqual(order1.payment_proof_sha256, "")
+        r2_ok = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order2.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("bukti2.png", proof_bytes),
+            },
+        )
+        self.assertEqual(r2_ok.status_code, 302)
+        order2.refresh_from_db()
+        self.assertEqual(order2.payment_proof_sha256, expected_hash)
+
+        # 6) Pembatalan pesanan mengosongkan hash -> boleh dipakai ulang di order3
+        with self.captureOnCommitCallbacks(execute=True):
+            services.set_order_status(
+                order2, RentalOrder.Status.DIBATALKAN, actor=self.cashier
+            )
+        order2.refresh_from_db()
+        self.assertEqual(order2.payment_proof_sha256, "")
+        r3_ok = self.client.post(
+            reverse("rentals:upload_payment_proof", args=[order3.order_code]),
+            {
+                "payment_method": "TRANSFER_BCA",
+                "payment_proof": SimpleUploadedFile("bukti3.png", proof_bytes),
+            },
+        )
+        self.assertEqual(r3_ok.status_code, 302)
+
+    def test_security_workflow_yaml_exists_and_uses_repo_env(self):
+        from pathlib import Path
+        from django.conf import settings
+
+        wf = Path(settings.BASE_DIR) / ".github" / "workflows" / "security.yml"
+        self.assertTrue(wf.is_file())
+        content = wf.read_text(encoding="utf-8")
+        for needle in (
+            "check --deploy --fail-level WARNING",
+            "FIELD_ENCRYPTION_KEYS",
+            "FIELD_HASH_PEPPER",
+            "pip-audit",
+            "bandit",
+            "gitleaks",
+            "tg_user",
+        ):
+            self.assertIn(needle, content)
+        self.assertNotIn("DJANGO_ENV", content)
+
+
+
 

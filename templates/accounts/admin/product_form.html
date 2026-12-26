@@ -74,17 +74,26 @@
         </div>
 
         <div class="form-row">
-          <label for="id_total_stock">Total Unit Dimiliki Toko *</label>
-          <input type="number" id="id_total_stock" name="total_stock" min="0" max="10000" required
-                 value="{{ form.total_stock.value|default_if_none:'1' }}"{% if form.total_stock.errors %} class="input-error"{% endif %}>
-          {% if form.total_stock.errors %}<span class="field-error">{{ form.total_stock.errors.0 }}</span>{% endif %}
+          <label for="id_total_stock">Total Unit Dimiliki Toko {% if not is_edit %}*{% endif %}</label>
+          {% if is_edit %}
+            <input type="number" id="id_total_stock" value="{{ product.total_stock }}" readonly disabled>
+          {% else %}
+            <input type="number" id="id_total_stock" name="total_stock" min="0" max="10000" required
+                   value="{{ form.total_stock.value|default_if_none:'1' }}"{% if form.total_stock.errors %} class="input-error"{% endif %}>
+            {% if form.total_stock.errors %}<span class="field-error">{{ form.total_stock.errors.0 }}</span>{% endif %}
+          {% endif %}
         </div>
 
         <div class="form-row">
-          <label for="id_available_stock">Stok Siap Sewa Saat Ini *</label>
-          <input type="number" id="id_available_stock" name="available_stock" min="0" max="10000" required
-                 value="{{ form.available_stock.value|default_if_none:'1' }}"{% if form.available_stock.errors %} class="input-error"{% endif %}>
-          {% if form.available_stock.errors %}<span class="field-error">{{ form.available_stock.errors.0 }}</span>{% endif %}
+          <label for="id_available_stock">Stok Siap Sewa Saat Ini {% if not is_edit %}*{% endif %}</label>
+          {% if is_edit %}
+            <input type="number" id="id_available_stock" value="{{ product.available_stock }}" readonly disabled>
+            <small style="color:var(--neutral-500)">Perubahan stok dikunci di form ini agar atomik. <a href="{% url 'accounts:admin_product_stock' product.pk %}" style="text-decoration:underline;font-weight:700">Ubah lewat Atur / Restock Stok</a>.</small>
+          {% else %}
+            <input type="number" id="id_available_stock" name="available_stock" min="0" max="10000" required
+                   value="{{ form.available_stock.value|default_if_none:'1' }}"{% if form.available_stock.errors %} class="input-error"{% endif %}>
+            {% if form.available_stock.errors %}<span class="field-error">{{ form.available_stock.errors.0 }}</span>{% endif %}
+          {% endif %}
         </div>
 
         <div class="form-row">

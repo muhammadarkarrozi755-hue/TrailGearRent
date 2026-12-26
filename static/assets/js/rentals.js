@@ -88,7 +88,13 @@
       if (!pickup.value) return;
       var d = new Date(pickup.value + "T00:00:00");
       d.setDate(d.getDate() + 1);
-      var iso = d.toISOString().slice(0, 10);
+      var formatLocalIsoDate = function (dt) {
+        var y = dt.getFullYear();
+        var m = String(dt.getMonth() + 1).padStart(2, "0");
+        var day = String(dt.getDate()).padStart(2, "0");
+        return y + "-" + m + "-" + day;
+      };
+      var iso = formatLocalIsoDate(d);
       ret.min = iso;
       if (ret.value && ret.value < iso) ret.value = iso;
     };

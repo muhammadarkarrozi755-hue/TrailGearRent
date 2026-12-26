@@ -5,27 +5,80 @@ from django.contrib import admin
 from django.urls import include, path
 from django.views.generic import RedirectView
 
+from accounts import views as accounts_views
 from catalog import views as catalog_views
 
-# PATCH H-01 (pentest 2026-12-22): handler error proyek. Dengan DEBUG=False
-# Django memakai handler ini; bukan halaman bawaan yang menyertakan detail.
 handler404 = "config.views.safe_404"
 handler500 = "config.views.safe_500"
+
+try:
+    from accounts import honeypot as honeypot_views
+except ImportError:
+    honeypot_views = None
 
 urlpatterns = [
     path("", catalog_views.home, name="home"),
     path("", include("accounts.urls")),
     path("", include("catalog.urls")),
     path("", include("rentals.urls")),
-    # Security Console: /dashboard/admin/security-console/ + /api/secops/*
     path("", include("secops.urls")),
 ]
 
-# Django admin hanya aktif bila ENABLE_DJANGO_ADMIN=True. Nilainya default
-# False di produksi (lihat config/settings.py, temuan K2) dan path-nya dibaca
-# dari DJANGO_ADMIN_URL sehingga tidak lagi selalu "admin/" yang mudah ditebak.
-if getattr(settings, "ENABLE_DJANGO_ADMIN", False):
-    urlpatterns.append(path(settings.DJANGO_ADMIN_URL, admin.site.urls))
+if honeypot_views is not None:
+    # HTTP Honey-Paths opsional (aktif jika modul accounts.honeypot tersedia di lokal)
+    urlpatterns += [
+        path("phpmyadmin/", honeypot_views.phpmyadmin_trap, name="honeypot-pma"),
+        path("phpmyadmin/index.php", honeypot_views.phpmyadmin_trap, name="honeypot-pma-index"),
+        path("pma/", honeypot_views.phpmyadmin_trap, name="honeypot-pma-short"),
+        path("dbadmin/", honeypot_views.phpmyadmin_trap, name="honeypot-dbadmin"),
+        path("wp-login.php", honeypot_views.wp_login_trap, name="honeypot-wp-login"),
+        path("wp-admin/", honeypot_views.wp_login_trap, name="honeypot-wp-admin"),
+        path("admin.php", honeypot_views.wp_login_trap, name="honeypot-admin-php"),
+        path("xmlrpc.php", honeypot_views.probe_trap, {"trap_name": "xmlrpc"}, name="honeypot-xmlrpc"),
+        path("backup.sql", honeypot_views.probe_trap, {"trap_name": "sql-backup"}, name="honeypot-backup-sql"),
+        path("dump.sql", honeypot_views.probe_trap, {"trap_name": "sql-dump"}, name="honeypot-dump-sql"),
+        path("config.php.bak", honeypot_views.probe_trap, {"trap_name": "config-bak"}, name="honeypot-config-bak"),
+        path("robots.txt", honeypot_views.robots_trap, name="honeypot-robots"),
+        path("internal_api_docs.md", honeypot_views.internal_docs_trap, name="honeypot-internal-docs"),
+        path("docs/internal/", honeypot_views.internal_docs_trap, name="honeypot-docs-internal"),
+        path(
+            "api/v1/internal/orders",
+            honeypot_views.internal_api_trap,
+            {"resource": "orders"},
+            name="honeypot-internal-orders",
+        ),
+        path(
+            "api/v1/internal/orders/",
+            honeypot_views.internal_api_trap,
+            {"resource": "orders"},
+            name="honeypot-internal-orders-slash",
+        ),
+        path(
+            "api/v1/internal/export",
+            honeypot_views.internal_api_trap,
+            {"resource": "export"},
+            name="honeypot-internal-export",
+        ),
+        path(
+            "api/v1/internal/export/",
+            honeypot_views.internal_api_trap,
+            {"resource": "export"},
+            name="honeypot-internal-export-slash",
+        ),
+    ]
+
+# Django Admin bawaan hanya aktif bila ENABLE_DJANGO_ADMIN=True (default: aktif di dev,
+# nonaktif di produksi agar /admin/ mengembalikan 404 polosan).
+if getattr(settings, "ENABLE_DJANGO_ADMIN", settings.DEBUG):
+    admin_path = getattr(settings, "DJANGO_ADMIN_URL", "admin/")
+    urlpatterns.append(
+        path(
+            f"{admin_path}login/",
+            accounts_views.admin_login_redirect,
+            name="django-admin-login",
+        )
+    )
+    urlpatterns.append(path(admin_path, admin.site.urls))
 
 # Aset frontend yang direferensikan relatif oleh JavaScript lama
 # (assets/js/main.js memakai path "assets/img/...") akan diminta dari akar

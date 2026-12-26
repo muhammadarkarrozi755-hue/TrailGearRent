@@ -1,7 +1,5 @@
 """Views authentication TrailGear (session based, tanpa JWT)."""
 
-import logging
-
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import (
@@ -14,33 +12,42 @@ from django.contrib.auth import (
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Count, Q, Sum
-from django.http import HttpResponse
 from django.shortcuts import redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_http_methods
 
+from config.crypto import build_nik_lookup_q, build_phone_lookup_q
+
 from . import ratelimit
-from .forms import LoginForm, PasswordChangeForm, ProfileForm, RegistrationForm
+from .forms import (
+    MAX_IDENTIFIER,
+    LoginForm,
+    PasswordChangeForm,
+    ProfileForm,
+    RegistrationForm,
+)
 from .models import SecurityEvent
 from .permissions import role_required
 from .roles import (
     ROLE_ADMIN,
     ROLE_CASHIER,
     ROLE_CUSTOMER,
+    assign_role,
     primary_role,
-    set_role,
 )
 from .security import log_event
 
 User = get_user_model()
 
-logger = logging.getLogger("trailgear.security")
-
 GENERIC_LOGIN_ERROR = "Username/email atau password tidak valid."
+LOCKED_LOGIN_ERROR = GENERIC_LOGIN_ERROR
 RATE_LIMIT_LOGIN_ERROR = (
     "Terlalu banyak percobaan login. Silakan coba lagi dalam beberapa menit."
+)
+RATE_LIMIT_PASSWORD_ERROR = (
+    "Terlalu banyak percobaan perubahan password gagal. Coba lagi nanti."
 )
 RATE_LIMIT_REGISTER_ERROR = (
     "Terlalu banyak percobaan registrasi dari jaringan ini. "
@@ -107,7 +114,7 @@ def register(request):
         if form.is_valid():
             user = form.save()
             # Setiap pendaftar baru otomatis menjadi Customer (Django Group).
-            set_role(user, ROLE_CUSTOMER)
+            assign_role(user, ROLE_CUSTOMER)
             ratelimit.register_bump(ip)
             log_event(
                 request,
@@ -145,8 +152,43 @@ def register(request):
     )
 
 
-@sensitive_variables("password")
 @never_cache
+def admin_login_redirect(request):
+    """Arahkan /admin/login/ ke halaman /login/ TrailGear yang terkeras (AUD-H07).
+
+    User login non-staff mendapat HTTP 403 agar tidak terjadi redirect loop.
+    """
+    from urllib.parse import urlencode, urlsplit
+    from django.urls import reverse
+
+    admin_root = "/" + getattr(settings, "DJANGO_ADMIN_URL", "admin/").lstrip("/")
+    admin_login_path = f"{admin_root.rstrip('/')}/login"
+    raw_next = request.GET.get("next") or request.POST.get("next") or ""
+    if (
+        _is_safe_next(request, raw_next)
+        and urlsplit(raw_next).path.rstrip("/") != admin_login_path
+    ):
+        target = raw_next
+    else:
+        target = admin_root
+
+    if request.user.is_authenticated:
+        if request.user.is_active and request.user.is_staff:
+            return redirect(target)
+        log_event(
+            request,
+            SecurityEvent.ACCESS_DENIED,
+            SecurityEvent.STATUS_BLOCKED,
+            user=request.user,
+            description=f"action=admin_login_denied path={request.path}",
+        )
+        return render(request, "accounts/403.html", {}, status=403)
+
+    return redirect(f"{reverse('accounts:login')}?{urlencode({'next': target})}")
+
+
+@never_cache
+@sensitive_variables("password")
 def login_view(request):
     if request.user.is_authenticated:
         return redirect(post_login_url_name(request.user))
@@ -159,7 +201,16 @@ def login_view(request):
         identifier = (request.POST.get("username") or "").strip()
         password = request.POST.get("password") or ""
 
-        if ratelimit.login_blocked(ip, identifier):
+        # Akun yang cocok dengan identifier (bila ada). Dipakai untuk rate limit per-user & lockout.
+        known = None
+        if identifier and len(identifier) <= MAX_IDENTIFIER:
+            known = (
+                User.objects.filter(username__iexact=identifier).first()
+                or User.objects.filter(email__iexact=identifier).first()
+            )
+        known_pk = known.pk if known is not None else None
+
+        if ratelimit.login_blocked(ip, identifier, user_pk=known_pk):
             log_event(
                 request,
                 SecurityEvent.RATE_LIMIT_LOGIN,
@@ -177,18 +228,30 @@ def login_view(request):
                 status=429,
             )
 
-        # Akun yang cocok dengan identifier (bila ada). Dipakai untuk lockout.
-        known = None
-        if identifier:
-            known = (
-                User.objects.filter(username__iexact=identifier).first()
-                or User.objects.filter(email__iexact=identifier).first()
+        form = LoginForm(request.POST)
+        if not form.is_valid():
+            # Tolak input kosong atau password > 128 karakter sebelum Argon2id & lockout (AUD-H04/H05).
+            ratelimit.login_bump(ip, identifier)
+            log_event(
+                request,
+                SecurityEvent.LOGIN_FAILED,
+                SecurityEvent.STATUS_FAILURE,
+                user=None,
+                description=_mask_failed_identifier(identifier),
+            )
+            return render(
+                request,
+                "accounts/login.html",
+                {"form": LoginForm(), "error": GENERIC_LOGIN_ERROR, "next": next_url},
             )
 
-        # 1) Account lockout: tolak SEBELUM verifikasi password, sehingga
-        #    password yang benar pun tidak bisa dipakai selama akun terkunci.
+        identifier = form.cleaned_data["username"].strip()
+        password = form.cleaned_data["password"]
+
+        # 1) Account lockout: tolak SEBELUM verifikasi password, samakan respons
+        #    & jalankan dummy hash agar tidak membocorkan status kunci/keberadaan akun (AUD-M07).
         if known is not None and known.is_locked:
-            ratelimit.login_bump(ip, identifier)
+            ratelimit.login_bump(ip, identifier, user_pk=known_pk)
             log_event(
                 request,
                 SecurityEvent.LOGIN_FAILED,
@@ -196,19 +259,17 @@ def login_view(request):
                 user=known,
                 description="Akun terkunci sementara; login ditolak.",
             )
-            error = GENERIC_LOGIN_ERROR  # diseragamkan anti-enumeration (temuan)
+            User().set_password(password)
             return render(
                 request,
                 "accounts/login.html",
-                {"form": LoginForm(), "error": error, "next": next_url},
+                {"form": LoginForm(), "error": GENERIC_LOGIN_ERROR, "next": next_url},
             )
 
-        user = None
-        if identifier and password:
-            user = authenticate(request, username=identifier, password=password)
+        user = authenticate(request, username=identifier, password=password)
 
         if user is not None:
-            ratelimit.login_reset(ip, identifier)
+            ratelimit.login_reset(ip, identifier, user_pk=user.pk)
             # 3) Login berhasil -> counter & lock direset.
             user.reset_login_lock()
             auth_login(request, user)
@@ -242,7 +303,7 @@ def login_view(request):
                     ),
                 )
 
-        ratelimit.login_bump(ip, identifier)
+        ratelimit.login_bump(ip, identifier, user_pk=known_pk)
 
         # Jika akunnya ada tapi nonaktif, catat sebagai ACCOUNT_DISABLED.
         if known is not None and not known.is_active:
@@ -260,7 +321,7 @@ def login_view(request):
             SecurityEvent.LOGIN_FAILED,
             SecurityEvent.STATUS_FAILURE,
             user=None,
-            description=f"identifier_hash={ratelimit.identity_hash(identifier)}",
+            description=_mask_failed_identifier(identifier),
         )
         error = GENERIC_LOGIN_ERROR
 
@@ -289,6 +350,7 @@ def logout_view(request):
 
 
 @login_required
+@never_cache
 def dashboard(request):
     events = SecurityEvent.objects.filter(user=request.user).order_by("-timestamp")[:10]
     return render(
@@ -304,70 +366,18 @@ def dashboard(request):
 ADMIN_PAGE_SIZE = 15
 
 
+def _mask_failed_identifier(identifier: str) -> str:
+    """Samarkan identifier gagal login menjadi hash agar potensi password nyasar tak tercatat."""
+    return f"id_hash={ratelimit.identity_hash(identifier)}"
+
+
 def _csv_safe(value) -> str:
     """Cegah CSV / Formula Injection saat ekspor dibuka di Excel/LibreOffice."""
     text = str(value if value is not None else "").replace("\r", " ").replace("\n", " ")
-    if text and text[0] in ("=", "+", "-", "@", "\t"):
+    stripped = text.lstrip(" \t\r\n\v\f")
+    if (stripped and stripped[0] in ("=", "+", "-", "@", "|")) or (text and text[0] in ("\t", "\r")):
         return "'" + text
     return text
-
-
-def _pii_throttled_response():
-    """429 untuk ekspor data. Teks polos, tanpa template berisi data."""
-    response = HttpResponse(
-        "Terlalu banyak ekspor data dalam waktu singkat. Coba lagi nanti.",
-        status=429,
-        content_type="text/plain; charset=utf-8",
-    )
-    response["Cache-Control"] = "no-store"
-    return response
-
-
-def _pii_export_allowed(request) -> bool:
-    """Batas ekspor CSV per akun admin/kasir.
-
-    Ekspor adalah satu-satunya operasi yang mengeluarkan PII BANYAK pelanggan
-    dalam satu request; menekan tombol "export" berulang kali sudah cukup
-    untuk mengunduh seluruh basis pelanggan. Kuotanya kecil (default 10/jam).
-    """
-    if ratelimit.pii_hit(
-        request.user.pk,
-        "pii_export",
-        settings.RATE_LIMIT_PII_EXPORT_ATTEMPTS,
-        settings.RATE_LIMIT_PII_EXPORT_WINDOW,
-    ):
-        return True
-
-    log_event(
-        request,
-        SecurityEvent.PII_RATE_LIMITED,
-        SecurityEvent.STATUS_BLOCKED,
-        user=request.user,
-        description=(
-            f"bucket=pii_export path={request.path} "
-            f"limit={settings.RATE_LIMIT_PII_EXPORT_ATTEMPTS}/"
-            f"{settings.RATE_LIMIT_PII_EXPORT_WINDOW}s"
-        ),
-    )
-    return False
-
-
-def _terminate_other_sessions(user, keep_key=None):
-    """Hapus seluruh sesi aktif milik `user` selain `keep_key`.
-
-    Dipanggil setelah ganti/reset password agar sesi yang dicuri
-    ikut mati (temuan: ganti password tidak mematikan sesi lain).
-    """
-    from django.contrib.sessions.models import Session
-    from django.utils import timezone
-
-    for session in Session.objects.filter(expire_date__gte=timezone.now()):
-        try:
-            data = session.get_decoded()
-        except Exception:
-            continue  # sesi rusak — biarkan kedaluwarsa sendiri
-        if data.get("_auth_user_id") == str(user.pk) and session.session_key != keep_key:
-            session.delete()
 
 
 def _safe_redirect_target(request, default_route: str):
@@ -572,9 +582,8 @@ def admin_staff(request):
 @role_required(ROLE_ADMIN)
 def admin_user_add(request):
     """Tambah akun baru (Customer / Cashier / Admin) langsung dari Dashboard Admin."""
-    from .roles import ALL_ROLES, ensure_roles
+    from .roles import ALL_ROLES
 
-    ensure_roles()
     default_role = request.GET.get("role")
     if default_role not in ALL_ROLES:
         default_role = ROLE_CUSTOMER
@@ -589,8 +598,9 @@ def admin_user_add(request):
     if request.method == "POST":
         if form.is_valid():
             new_user = form.save(commit=True)
-            # set_role menegakkan invariant is_staff mengikuti role Admin.
-            set_role(new_user, selected_role, exclusive=True)
+            assign_role(new_user, selected_role, exclusive=True)
+            new_user.is_staff = selected_role == ROLE_ADMIN
+            new_user.save(update_fields=["is_staff"])
             log_event(
                 request,
                 SecurityEvent.REGISTER_SUCCESS,
@@ -627,16 +637,43 @@ def admin_user_add(request):
     )
 
 
+def _deny_superuser_target(request, target, action_label):
+    """Tolak admin non-superuser memanipulasi akun Superuser (AUD-C01)."""
+    if target is not None and target.is_superuser and not request.user.is_superuser:
+        log_event(
+            request,
+            SecurityEvent.ACCESS_DENIED,
+            SecurityEvent.STATUS_BLOCKED,
+            user=request.user,
+            description=(
+                f"action={action_label} target_superuser={target.pk} "
+                f"method={request.method}"
+            ),
+        )
+        return render(
+            request,
+            "accounts/403.html",
+            {
+                "required_roles": ("Superuser",),
+                "current_role": primary_role(request.user) or "—",
+            },
+            status=403,
+        )
+    return None
+
+
 @role_required(ROLE_ADMIN)
 def admin_user_manage(request, user_id):
     """Kelola akun user/staff (profil, ganti role, buka lockout, reset password)."""
     from django.contrib.auth import password_validation
     from django.core.exceptions import ValidationError
     from django.shortcuts import get_object_or_404
-    from .roles import ALL_ROLES, ensure_roles
+    from .roles import ALL_ROLES
 
-    ensure_roles()
     target = get_object_or_404(User, pk=user_id)
+    denied = _deny_superuser_target(request, target, "admin_user_manage")
+    if denied is not None:
+        return denied
     current_role = primary_role(target) or ROLE_CUSTOMER
     profile_form = ProfileForm(instance=target)
 
@@ -653,8 +690,12 @@ def admin_user_manage(request, user_id):
                 .values_list("ip_address", flat=True)
                 .distinct()[:10]
             )
-            for ip in set(ip_candidates + ["127.0.0.1"]):
-                ratelimit.reset_ip(ip, [target.username, target.email])
+            extra_ips = [ratelimit.client_ip(request)]
+            if settings.DEBUG:
+                extra_ips.append("127.0.0.1")
+            for ip in set(ip_candidates + extra_ips):
+                if ip:
+                    ratelimit.reset_ip(ip, [target.username, target.email], user_pks=[target.pk])
             log_event(
                 request,
                 SecurityEvent.ADMIN_SECURITY_OVERRIDE,
@@ -672,6 +713,12 @@ def admin_user_manage(request, user_id):
             return redirect("accounts:admin_user_manage", user_id=target.pk)
 
         if action == "reset_password":
+            if target.pk == request.user.pk:
+                messages.error(
+                    request,
+                    "Untuk mengganti password akun sendiri, gunakan halaman Pengaturan Profil agar password lama diverifikasi.",
+                )
+                return redirect("accounts:admin_user_manage", user_id=target.pk)
             new_pw = request.POST.get("new_password") or ""
             confirm_pw = request.POST.get("new_password_confirmation") or ""
             if not new_pw:
@@ -685,17 +732,21 @@ def admin_user_manage(request, user_id):
                     messages.error(request, exc.messages[0])
                 else:
                     target.set_password(new_pw)
+                    target.force_password_expiry(save=False)
+                    target.rotate_session_nonce(save=False)
                     target.failed_login_attempts = 0
                     target.locked_until = None
                     target.save(
                         update_fields=[
                             "password",
                             "password_changed_at",
+                            "previous_password_hash",
+                            "session_nonce",
                             "failed_login_attempts",
                             "locked_until",
                         ]
                     )
-                    _terminate_other_sessions(target)  # semua sesi target mati
+                    ratelimit.login_reset("", "", user_pk=target.pk)
                     log_event(
                         request,
                         SecurityEvent.PASSWORD_CHANGED,
@@ -724,21 +775,12 @@ def admin_user_manage(request, user_id):
                 old_active = target.is_active
                 user_obj = profile_form.save(commit=False)
                 user_obj.is_active = want_active
+                if not user_obj.is_superuser:
+                    user_obj.is_staff = new_role == ROLE_ADMIN
+                if not want_active or new_role != old_role:
+                    user_obj.rotate_session_nonce(save=False)
                 user_obj.save()
-                # Sebelumnya blok `if not user_obj.is_superuser:` melewati
-                # penurunan is_staff pada superuser, dan assign_role sama
-                # sekali tidak menyentuh is_superuser — akibatnya akun yang
-                # sudah diturunkan ke Customer tetap masuk /admin/ (temuan C3).
-                # set_role menegakkan kedua invarian sekaligus.
-                set_role(user_obj, new_role, exclusive=True)
-                # Perubahan role / penonaktifan harus langsung memutus sesi
-                # aktif. is_active hanya dicek saat authenticate(), sedangkan
-                # role dibaca ulang per request — tetapi sesi lama pada
-                # perangkat yang sudah tidak tepercaya tidak boleh tetap hidup
-                # setelah admin mencabut haknya (kecuali sesi admin sendiri).
-                revoked = (old_role != new_role) or (old_active and not want_active)
-                if revoked and user_obj.pk != request.user.pk:
-                    _terminate_other_sessions(user_obj)
+                assign_role(user_obj, new_role, exclusive=True)
                 log_event(
                     request,
                     SecurityEvent.ADMIN_USER_UPDATED,
@@ -785,18 +827,20 @@ def admin_user_manage(request, user_id):
 def admin_user_toggle(request, user_id):
     """Aktifkan / nonaktifkan akun (tidak boleh untuk diri sendiri)."""
     target = User.objects.filter(pk=user_id).first()
+    denied = _deny_superuser_target(request, target, "admin_user_toggle")
+    if denied is not None:
+        return denied
     if target is None:
         messages.error(request, "User tidak ditemukan.")
     elif target.pk == request.user.pk:
         messages.error(request, "Anda tidak dapat menonaktifkan akun sendiri.")
     else:
         target.is_active = not target.is_active
-        target.save(update_fields=["is_active"])
-        # Sesi yang sudah login tidak otomatis mati saat akun dinonaktifkan:
-        # is_active hanya diperiksa saat authenticate(). Tanpa langkah ini,
-        # sesi yang sudah ada tetap bisa dipakai sampai kedaluwarsa.
+        fields = ["is_active"]
         if not target.is_active:
-            _terminate_other_sessions(target)
+            target.rotate_session_nonce(save=False)
+            fields.append("session_nonce")
+        target.save(update_fields=fields)
         log_event(
             request,
             SecurityEvent.ADMIN_USER_UPDATED,
@@ -811,7 +855,7 @@ def admin_user_toggle(request, user_id):
             request,
             f"Akun {target.username} {'diaktifkan' if target.is_active else 'dinonaktifkan'}.",
         )
-    return redirect(_safe_redirect_target(request, "accounts:admin_users"))  # validated next (anti open-redirect)
+    return redirect(_safe_redirect_target(request, "accounts:admin_users"))
 
 
 @role_required(ROLE_ADMIN)
@@ -879,14 +923,13 @@ def admin_product_form(request, product_id=None):
     from catalog.models import InventoryLog, Product
 
     instance = get_object_or_404(Product, pk=product_id) if product_id else None
-    old_available = instance.available_stock if instance else 0
 
     if request.method == "POST":
-        form = ProductForm(request.POST, request.FILES, instance=instance)
-        if form.is_valid():
-            with transaction.atomic():
-                obj = form.save()
-                if instance is None:
+        if instance is None:
+            form = ProductForm(request.POST, request.FILES, instance=None)
+            if form.is_valid():
+                with transaction.atomic():
+                    obj = form.save()
                     if obj.available_stock > 0:
                         InventoryLog.objects.create(
                             product=obj,
@@ -908,22 +951,21 @@ def admin_product_form(request, product_id=None):
                         ),
                     )
                     messages.success(request, f"Barang '{obj.name}' berhasil ditambahkan.")
-                else:
-                    if obj.available_stock != old_available:
-                        delta = obj.available_stock - old_available
-                        InventoryLog.objects.create(
-                            product=obj,
-                            changed_by=request.user,
-                            action=(
-                                InventoryLog.Action.RESTOCK
-                                if delta > 0
-                                else InventoryLog.Action.ADJUSTMENT
-                            ),
-                            quantity_change=delta,
-                            stock_before=old_available,
-                            stock_after=obj.available_stock,
-                            notes="Pembaruan data barang melalui Dashboard Admin",
-                        )
+                return redirect("accounts:admin_products")
+        else:
+            with transaction.atomic():
+                locked = get_object_or_404(
+                    Product.objects.select_for_update(), pk=product_id
+                )
+                orig_total_stock = locked.total_stock
+                orig_available_stock = locked.available_stock
+                form = ProductForm(request.POST, request.FILES, instance=locked)
+                if form.is_valid():
+                    obj = form.save(commit=False)
+                    # Pertahankan nilai stok dari DB di bawah lock (mutasi stok hanya lewat admin_product_stock).
+                    obj.total_stock = orig_total_stock
+                    obj.available_stock = orig_available_stock
+                    obj.save()
                     log_event(
                         request,
                         SecurityEvent.ADMIN_CATALOG_UPDATED,
@@ -931,12 +973,15 @@ def admin_product_form(request, product_id=None):
                         user=request.user,
                         description=(
                             f"action=edit_product product_id={obj.pk} "
-                            f"stock={old_available}->{obj.available_stock}/{obj.total_stock} "
+                            f"stock={obj.available_stock}/{obj.total_stock} "
                             f"active={obj.is_active}"
                         ),
                     )
                     messages.success(request, f"Perubahan barang '{obj.name}' berhasil disimpan.")
-            return redirect("accounts:admin_products")
+                    return redirect("accounts:admin_products")
+                locked.total_stock = orig_total_stock
+                locked.available_stock = orig_available_stock
+                instance = locked
         messages.error(
             request,
             _first_error_message(form) or "Data barang belum valid. Periksa input Anda.",
@@ -1178,7 +1223,7 @@ def admin_rentals(request):
         orders = orders.filter(
             Q(order_code__icontains=query)
             | Q(full_name__icontains=query)
-            | Q(phone_number__icontains=query)
+            | build_phone_lookup_q(query)
         )
 
     paginator = Paginator(orders.order_by("-created_at"), ADMIN_PAGE_SIZE)
@@ -1243,7 +1288,7 @@ def admin_payments(request):
         qs = qs.filter(
             Q(order_code__icontains=query)
             | Q(full_name__icontains=query)
-            | Q(phone_number__icontains=query)
+            | build_phone_lookup_q(query)
         )
     if proof_filter == "yes":
         qs = qs.exclude(payment_proof="").exclude(payment_proof__isnull=True)
@@ -1280,27 +1325,6 @@ def admin_payments(request):
             ),
         },
     )
-
-
-# Allowlist parameter SHOW (temuan UAR): input literal saja — tolak segala
-# sesuatu yang tidak dikenal SEBELUM masuk f-string -> execute() (anti-SQLi).
-_SHOW_PARAM_ALLOWLIST = frozenset(
-    {
-        "log_statement",
-        "log_connections",
-        "log_disconnections",
-        "logging_collector",
-        "log_duration",
-        "log_min_duration_statement",
-    }
-)
-
-
-def _validated_show_param(param):
-    """Kembalikan `param` bila aman untuk `SHOW {param}`, selain itu ValueError."""
-    if param not in _SHOW_PARAM_ALLOWLIST:
-        raise ValueError(f"SHOW param tidak diizinkan: {param!r}")
-    return param
 
 
 def _build_user_access_review():
@@ -1362,13 +1386,7 @@ def _build_user_access_review():
         with connection.cursor() as cur:
             cur.execute(
                 "SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, "
-                "rolcanlogin, "
-                # rolvaliduntil default-nya 'infinity' untuk role tanpa masa
-                # berlaku. psycopg menolak nilai itu ("timestamp too large
-                # after year 10K") dan dulu menggagalkan SELURUH query — tabel
-                # UAR DBMS jadi kosong tanpa pesan apa pun. Petakan ke NULL.
-                "CASE WHEN rolvaliduntil = 'infinity'::timestamptz "
-                "THEN NULL ELSE rolvaliduntil END "
+                "rolcanlogin, rolvaliduntil "
                 "FROM pg_roles WHERE rolname NOT LIKE 'pg_%' ORDER BY rolname"
             )
             now_ts = timezone.now()
@@ -1410,19 +1428,22 @@ def _build_user_access_review():
                         "badge": badge,
                     }
                 )
-            for param in (
+            audit_params = (
                 "log_statement",
                 "log_connections",
                 "log_disconnections",
                 "logging_collector",
-            ):
-                cur.execute(f"SHOW {_validated_show_param(param)}")
-                row = cur.fetchone()
-                db_audit_config[param] = row[0] if row else "—"
+            )
+            cur.execute(
+                "SELECT name, setting FROM pg_settings "
+                "WHERE name IN (%s, %s, %s, %s)",
+                audit_params,
+            )
+            settings_map = dict(cur.fetchall())
+            for param in audit_params:
+                db_audit_config[param] = settings_map.get(param, "—")
     except Exception:
-        # Jangan telan diam-diam: tabel UAR DBMS kosong terlihat sama dengan
-        # "tidak ada role berisiko", dan itu justru menyesatkan auditor.
-        logger.warning("UAR DBMS gagal dibangun", exc_info=True)
+        pass
 
     return app_rows, db_rows, db_audit_config
 
@@ -1469,22 +1490,6 @@ def admin_security(request):
         )
 
     if request.GET.get("export") == "csv":
-        if not _pii_export_allowed(request):
-            return _pii_throttled_response()
-        # Ekspor = satu-satunya jalur yang mengeluarkan data banyak pelanggan
-        # sekaligus. Tanpa jejak, tidak ada cara membedakan unduhan rutin dari
-        # pengambilan data massal saat investigasi.
-        log_event(
-            request,
-            SecurityEvent.PII_EXPORTED,
-            SecurityEvent.STATUS_SUCCESS,
-            user=request.user,
-            description=(
-                f"jenis=security_events rows={min(events.count(), 2000)} "
-                f"type={type_filter or 'semua'} period={period_filter or 'semua'} "
-                f"query={bool(query)}"
-            ),
-        )
         response = HttpResponse(content_type="text/csv; charset=utf-8")
         response["Content-Disposition"] = (
             f'attachment; filename="trailgear_security_events_{timezone.localdate():%Y%m%d}.csv"'
@@ -1505,20 +1510,18 @@ def admin_security(request):
                     _csv_safe(e.description or ""),
                 ]
             )
+        log_event(
+            request,
+            SecurityEvent.ADMIN_SECURITY_OVERRIDE,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description="action=export_security_csv",
+        )
         return response
 
     paginator = Paginator(events, 25)
     page_obj = paginator.get_page(request.GET.get("page"))
-    # Cache UAR 5 menit — hindari iterasi seluruh User + raw SQL pg_roles/SHOW
-    # diulang setiap klik halaman paginator (temuan).
-    from django.core.cache import cache as _page_cache
-
-    uar_cached = None if settings.DEBUG else _page_cache.get("uar:review")
-    if uar_cached is None:
-        uar_cached = _build_user_access_review()
-        if not settings.DEBUG:
-            _page_cache.set("uar:review", uar_cached, 300)  # hanya produksi (DEBUG=False)
-    uar_app_rows, uar_db_rows, db_audit_config = uar_cached
+    uar_app_rows, uar_db_rows, db_audit_config = _build_user_access_review()
 
     # Kumpulkan daftar IP dari event terbaru + IP lokal untuk memantau status rate-limit
     recent_ips = list(
@@ -1527,7 +1530,10 @@ def admin_security(request):
         .order_by("-timestamp")[:50]
     )
     candidate_ips = []
-    for ip in ["127.0.0.1", ratelimit.client_ip(request)] + recent_ips:
+    seed_ips = [ratelimit.client_ip(request)]
+    if settings.DEBUG:
+        seed_ips.append("127.0.0.1")
+    for ip in seed_ips + recent_ips:
         if ip and ip not in candidate_ips:
             candidate_ips.append(ip)
 
@@ -1588,6 +1594,9 @@ def admin_reset_ratelimit(request):
         )
     elif unlock_user_id.isdigit():
         target = User.objects.filter(pk=int(unlock_user_id)).first()
+        denied = _deny_superuser_target(request, target, "admin_unlock_user")
+        if denied is not None:
+            return denied
         if target:
             target.failed_login_attempts = 0
             target.locked_until = None
@@ -1598,9 +1607,12 @@ def admin_reset_ratelimit(request):
                 .values_list("ip_address", flat=True)
                 .distinct()[:10]
             )
-            for cand_ip in set(ip_candidates + ["127.0.0.1", ratelimit.client_ip(request)]):
+            extra_ips = [ratelimit.client_ip(request)]
+            if settings.DEBUG:
+                extra_ips.append("127.0.0.1")
+            for cand_ip in set(ip_candidates + extra_ips):
                 if cand_ip:
-                    ratelimit.reset_ip(cand_ip, [target.username, target.email])
+                    ratelimit.reset_ip(cand_ip, [target.username, target.email], user_pks=[target.pk])
             log_event(
                 request,
                 SecurityEvent.ADMIN_SECURITY_OVERRIDE,
@@ -1623,8 +1635,6 @@ def admin_reset_ratelimit(request):
         except ValueError:
             messages.error(request, "Format alamat IP tidak valid.")
             return redirect("accounts:admin_security")
-        # Tanpa memuat seluruh tabel user: key per-identifier kedaluwarsa
-        # sendiri via TTL; cukup hapus dua key IP (temuan self-DoS admin).
         ratelimit.reset_ip(clean_ip)
         log_event(
             request,
@@ -1693,21 +1703,6 @@ def admin_reports(request):
         orders_qs = orders_qs.filter(created_at__date__lte=end_date)
 
     if request.GET.get("export") == "csv":
-        if not _pii_export_allowed(request):
-            return _pii_throttled_response()
-        # Ekspor laporan = PII massal (nama + telepon penyewa). Dicatat dengan
-        # jumlah baris & rentang periode agar bisa direkonsiliasi dengan
-        # berkas CSV yang beredar di luar sistem.
-        log_event(
-            request,
-            SecurityEvent.PII_EXPORTED,
-            SecurityEvent.STATUS_SUCCESS,
-            user=request.user,
-            description=(
-                f"jenis=rental_orders rows={min(orders_qs.count(), 5000)} "
-                f"periode={period} start={start_date or '-'} end={end_date or '-'}"
-            ),
-        )
         response = HttpResponse(content_type="text/csv; charset=utf-8")
         response["Content-Disposition"] = (
             f'attachment; filename="trailgear_laporan_sewa_{today:%Y%m%d}.csv"'
@@ -1748,6 +1743,13 @@ def admin_reports(request):
                     _csv_safe(o.get_fine_payment_status_display()),
                 ]
             )
+        log_event(
+            request,
+            SecurityEvent.ADMIN_SECURITY_OVERRIDE,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description="action=export_reports_csv",
+        )
         return response
 
     paid_statuses = [
@@ -1828,36 +1830,72 @@ def admin_reports(request):
     )
 
 
+def _apply_password_change(request, form, *, source_label: str):
+    """Tangani ganti password terpadu dengan rate limit & audit kegagalan (AUD-M08)."""
+    ip = ratelimit.client_ip(request)
+    if ratelimit.password_change_blocked(request.user.pk, ip):
+        log_event(
+            request,
+            SecurityEvent.PASSWORD_CHANGED,
+            SecurityEvent.STATUS_BLOCKED,
+            user=request.user,
+            description=f"source={source_label} reason=rate_limit",
+        )
+        return False, True, RATE_LIMIT_PASSWORD_ERROR
+
+    if form.is_valid():
+        ratelimit.password_change_reset(request.user.pk, ip)
+        request.user.set_password(form.cleaned_data["new_password"])
+        request.user.save(
+            update_fields=["password", "password_changed_at", "previous_password_hash"]
+        )
+        update_session_auth_hash(request, request.user)
+        log_event(
+            request,
+            SecurityEvent.PASSWORD_CHANGED,
+            SecurityEvent.STATUS_SUCCESS,
+            user=request.user,
+            description=f"user_id={request.user.pk} source={source_label}",
+        )
+        return True, False, None
+
+    ratelimit.password_change_bump(request.user.pk, ip)
+    log_event(
+        request,
+        SecurityEvent.PASSWORD_CHANGED,
+        SecurityEvent.STATUS_FAILURE,
+        user=request.user,
+        description=f"source={source_label} fields={','.join(sorted(form.errors.keys()))}",
+    )
+    return (
+        False,
+        False,
+        _first_error_message(form) or "Password gagal diubah. Periksa kembali input Anda.",
+    )
+
+
 @role_required(ROLE_ADMIN)
 @never_cache
 def admin_profile_settings(request):
     """Pengaturan profil & ubah password khusus Admin tetap di dalam layout Dashboard Admin."""
     profile_form = ProfileForm(instance=request.user)
     password_form = PasswordChangeForm(request.user)
+    status_code = 200
 
     if request.method == "POST":
         form_type = request.POST.get("form_type", "profile")
         if form_type == "password":
             password_form = PasswordChangeForm(request.user, request.POST)
-            if password_form.is_valid():
-                request.user.set_password(password_form.cleaned_data["new_password"])
-                request.user.save(update_fields=["password", "password_changed_at"])
-                update_session_auth_hash(request, request.user)
-                log_event(
-                    request,
-                    SecurityEvent.PASSWORD_CHANGED,
-                    SecurityEvent.STATUS_SUCCESS,
-                    user=request.user,
-                    description=f"user_id={request.user.pk} (via pengaturan admin)",
-                )
+            ok, rate_limited, err_msg = _apply_password_change(
+                request, password_form, source_label="admin_settings"
+            )
+            if ok:
                 messages.success(request, "Password akun Admin berhasil diubah.")
                 password_form = PasswordChangeForm(request.user)
             else:
-                messages.error(
-                    request,
-                    _first_error_message(password_form)
-                    or "Password gagal diubah. Periksa kembali input Anda.",
-                )
+                messages.error(request, err_msg)
+                if rate_limited:
+                    status_code = 429
         else:
             profile_form = ProfileForm(request.POST, instance=request.user)
             if profile_form.is_valid():
@@ -1878,12 +1916,14 @@ def admin_profile_settings(request):
                     or "Perubahan profil gagal disimpan.",
                 )
 
-    return _admin_render(
+    resp = _admin_render(
         request,
         "accounts/admin/profile_settings.html",
         "settings",
         {"profile_form": profile_form, "password_form": password_form},
     )
+    resp.status_code = status_code
+    return resp
 
 
 @role_required(ROLE_CASHIER, ROLE_ADMIN)
@@ -1904,6 +1944,7 @@ def cashier_dashboard(request):
 
 
 @role_required(ROLE_CASHIER, ROLE_ADMIN)
+@never_cache
 def cashier_customers(request):
     """Daftar pelanggan penyewa + riwayat kepatuhan (khusus kasir/admin)."""
     from django.db.models import Prefetch
@@ -1911,8 +1952,12 @@ def cashier_customers(request):
 
     from rentals.models import RentalOrder
 
-    query = (request.GET.get("q") or "").strip()[:80]
-    tab = request.GET.get("tab") or "all"
+    query = (
+        (request.POST.get("q") or "").strip()[:80]
+        if request.method == "POST"
+        else ""
+    )
+    tab = request.POST.get("tab") or request.GET.get("tab") or "all"
 
     order_qs = RentalOrder.objects.select_related("user").order_by("-created_at")
     customers = User.objects.filter(rental_orders__isnull=False)
@@ -1923,10 +1968,10 @@ def cashier_customers(request):
             | Q(first_name__icontains=query)
             | Q(last_name__icontains=query)
             | Q(email__icontains=query)
-            | Q(phone_number__icontains=query)
+            | build_phone_lookup_q(query)
             | Q(rental_orders__full_name__icontains=query)
-            | Q(rental_orders__id_card_number__icontains=query)
-            | Q(rental_orders__phone_number__icontains=query)
+            | build_nik_lookup_q(query, prefix="rental_orders__")
+            | build_phone_lookup_q(query, prefix="rental_orders__")
             | Q(rental_orders__order_code__icontains=query)
         ).distinct()
 
@@ -1951,7 +1996,7 @@ def cashier_customers(request):
             {
                 "user": customer,
                 "latest": latest,
-                "nik": latest.id_card_number if latest else "—",
+                "nik": latest.masked_id_card_number if latest else "—",
                 "phone": (latest.phone_number if latest else "")
                 or getattr(customer, "phone_number", "")
                 or "—",
@@ -1986,34 +2031,28 @@ def password_change(request):
     success = None
     form = PasswordChangeForm(request.user)
     expired = request.GET.get("expired") == "1" or request.user.password_expired
+    status_code = 200
 
     if request.method == "POST":
         form = PasswordChangeForm(request.user, request.POST)
-        if form.is_valid():
-            request.user.set_password(form.cleaned_data["new_password"])
-            request.user.save(update_fields=["password", "password_changed_at"])
-            # Session saat ini tetap login setelah password berubah.
-            update_session_auth_hash(request, request.user)
-            # Sesi lain milik user ikut dihapus (anti session-fixation).
-            _terminate_other_sessions(request.user, keep_key=request.session.session_key)
-            log_event(
-                request,
-                SecurityEvent.PASSWORD_CHANGED,
-                SecurityEvent.STATUS_SUCCESS,
-                user=request.user,
-                description=f"user_id={request.user.pk}",
-            )
+        ok, rate_limited, err_msg = _apply_password_change(
+            request, form, source_label="password_change"
+        )
+        if ok:
             success = "Password berhasil diubah."
             expired = False
             form = PasswordChangeForm(request.user)
         else:
-            error = _first_error_message(form) or "Password gagal diubah. Periksa kembali input Anda."
+            error = err_msg
             expired = request.user.password_expired
+            if rate_limited:
+                status_code = 429
 
     return render(
         request,
         "accounts/password_change.html",
         {"form": form, "error": error, "success": success, "expired": expired},
+        status=status_code,
     )
 
 
@@ -2023,37 +2062,34 @@ def settings_view(request):
     """Halaman Pengaturan: profil (form_type=profile) + password (form_type=password)."""
     profile_form = ProfileForm(instance=request.user)
     password_form = PasswordChangeForm(request.user)
+    status_code = 200
 
     if request.method == "POST":
         form_type = request.POST.get("form_type", "profile")
 
         if form_type == "password":
             password_form = PasswordChangeForm(request.user, request.POST)
-            if password_form.is_valid():
-                request.user.set_password(password_form.cleaned_data["new_password"])
-                request.user.save(update_fields=["password", "password_changed_at"])
-                # Sesi saat ini tetap login setelah password diganti.
-                update_session_auth_hash(request, request.user)
-                _terminate_other_sessions(request.user, keep_key=request.session.session_key)
-                log_event(
-                    request,
-                    SecurityEvent.PASSWORD_CHANGED,
-                    SecurityEvent.STATUS_SUCCESS,
-                    user=request.user,
-                    description=f"user_id={request.user.pk} (via pengaturan)",
-                )
+            ok, rate_limited, err_msg = _apply_password_change(
+                request, password_form, source_label="settings"
+            )
+            if ok:
                 messages.success(request, "Password berhasil diubah.")
                 password_form = PasswordChangeForm(request.user)
             else:
-                messages.error(
-                    request,
-                    _first_error_message(password_form)
-                    or "Password gagal diubah. Periksa kembali input Anda.",
-                )
+                messages.error(request, err_msg)
+                if rate_limited:
+                    status_code = 429
         else:
             profile_form = ProfileForm(request.POST, instance=request.user)
             if profile_form.is_valid():
                 profile_form.save()
+                log_event(
+                    request,
+                    SecurityEvent.ADMIN_USER_UPDATED,
+                    SecurityEvent.STATUS_SUCCESS,
+                    user=request.user,
+                    description=f"action=self_profile_update user_id={request.user.pk}",
+                )
                 messages.success(request, "Perubahan profil berhasil disimpan.")
                 profile_form = ProfileForm(instance=request.user)
             else:
@@ -2067,10 +2103,12 @@ def settings_view(request):
         request,
         "accounts/settings.html",
         {"profile_form": profile_form, "password_form": password_form},
+        status=status_code,
     )
 
 
 @login_required
+@never_cache
 def transaction_list(request):
     """Halaman Transaksi: riwayat booking sewa milik user yang login."""
     from rentals.models import RentalOrder

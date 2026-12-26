@@ -6,12 +6,14 @@ tambahan UX.
 
 from django import forms
 from django.contrib.auth import get_user_model, password_validation
+from django.contrib.auth.hashers import check_password
 from django.core.exceptions import ValidationError
 
-from .validators import PHONE_PATTERN, validate_phone_number
+from .validators import PHONE_PATTERN, UsernameFormatValidator, validate_phone_number
 
 User = get_user_model()
 
+MAX_IDENTIFIER = 254
 MAX_PASSWORD = 128
 MIN_PASSWORD = 8
 
@@ -50,29 +52,18 @@ class RegistrationForm(forms.ModelForm):
 
     def clean_username(self):
         username = (self.cleaned_data.get("username") or "").strip()
-        if not (3 <= len(username) <= 16):
-            raise ValidationError("Username harus 3-16 karakter.")
-        if not username.replace("_", "").isalnum():
-            raise ValidationError(
-                "Username hanya boleh berisi huruf, angka, dan underscore."
-            )
-        qs = User.objects.filter(username__iexact=username)
-        if self.instance.pk:
-            qs = qs.exclude(pk=self.instance.pk)
-        if qs.exists():
-            raise ValidationError("Data registrasi tidak dapat digunakan.")
+        UsernameFormatValidator()(username)
         return username
 
     def clean_email(self):
         email = (self.cleaned_data.get("email") or "").strip().lower()
         if not email:
             raise ValidationError("Email wajib diisi.")
-        qs = User.objects.filter(email__iexact=email)
-        if self.instance.pk:
-            qs = qs.exclude(pk=self.instance.pk)
-        if qs.exists():
-            raise ValidationError("Data registrasi tidak dapat digunakan.")
         return email
+
+    def validate_unique(self):
+        # Cek keunikan username/email digabung di clean() tanpa membocorkan field mana yang terdaftar (AUD-M07).
+        return
 
     def clean_phone_number(self):
         phone = (self.cleaned_data.get("phone_number") or "").strip()
@@ -83,6 +74,19 @@ class RegistrationForm(forms.ModelForm):
 
     def clean(self):
         cleaned = super().clean()
+        username = cleaned.get("username")
+        email = cleaned.get("email")
+        if username and email:
+            u_qs = User.objects.filter(username__iexact=username)
+            e_qs = User.objects.filter(email__iexact=email)
+            if self.instance.pk:
+                u_qs = u_qs.exclude(pk=self.instance.pk)
+                e_qs = e_qs.exclude(pk=self.instance.pk)
+            if u_qs.exists() or e_qs.exists():
+                raise ValidationError(
+                    "Registrasi gagal. Periksa kembali data yang Anda masukkan."
+                )
+
         password = cleaned.get("password")
         confirmation = cleaned.get("password_confirmation")
 
@@ -128,7 +132,7 @@ class RegistrationForm(forms.ModelForm):
 class LoginForm(forms.Form):
     """Form login: identifier = username atau email."""
 
-    username = forms.CharField(max_length=254)
+    username = forms.CharField(max_length=MAX_IDENTIFIER)
     password = forms.CharField(max_length=MAX_PASSWORD, strip=False)
 
 
@@ -198,10 +202,17 @@ class PasswordChangeForm(forms.Form):
             )
 
         if new_password:
-            if new_password == cleaned.get("current_password"):
-                self.add_error(
-                    "new_password", "Password baru harus berbeda dari password lama."
-                )
+            if not self.errors.get("current_password"):
+                if new_password == cleaned.get("current_password"):
+                    self.add_error(
+                        "new_password", "Password baru harus berbeda dari password lama."
+                    )
+                prev_hash = getattr(self.user, "previous_password_hash", "") or ""
+                if prev_hash and check_password(new_password, prev_hash):
+                    self.add_error(
+                        "new_password",
+                        "Password baru tidak boleh sama dengan password yang baru saja diganti.",
+                    )
             try:
                 password_validation.validate_password(new_password, self.user)
             except ValidationError as exc:

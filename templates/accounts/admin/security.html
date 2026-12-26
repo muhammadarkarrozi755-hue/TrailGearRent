@@ -11,7 +11,7 @@
     Export CSV Log
   </a>
   <form method="post" action="{% url 'accounts:admin_reset_ratelimit' %}" style="margin:0"
-        onsubmit="return confirm('Reset seluruh cache rate limit (registrasi & login) untuk semua IP?');">
+        data-confirm="Reset seluruh cache rate limit (registrasi & login) untuk semua IP?">
     {% csrf_token %}
     <input type="hidden" name="mode" value="all">
     <button type="submit" class="btn-xs primary">

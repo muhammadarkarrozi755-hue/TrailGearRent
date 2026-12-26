@@ -88,7 +88,7 @@
 
           {% for item in items %}
           <div class="rt-item">
-            <div class="rt-thumb" style="background-image:url('{{ item.product.get_image_url }}')" role="img" aria-label="{{ item.product.name }}"></div>
+            <img class="rt-thumb" src="{{ item.product.get_image_url }}" alt="{{ item.product.name }}" loading="lazy">
 
             <div class="rt-item-main">
               <div class="rt-item-cat">{{ item.product.category.name }}</div>

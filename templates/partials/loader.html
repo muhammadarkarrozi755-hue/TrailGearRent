@@ -1,5 +1,5 @@
 {% load static %}
-<link rel="stylesheet" href="{% static 'css/loader.css' %}?v=1">
+<link rel="stylesheet" href="{% static 'css/loader.css' %}?v={{ static_version }}">
 
 <!-- Progress bar transisi halaman (fixed top:0) -->
 <div class="tg-pagebar" id="tgPageBar" aria-hidden="true" hidden>
@@ -21,4 +21,5 @@
   <p class="tg-overlay-text" id="tgLoaderText">Memuat TrailGear...</p>
 </div>
 
-<script src="{% static 'assets/js/loader.js' %}?v=1"></script>
+<script src="{% static 'assets/js/ui-common.js' %}?v={{ static_version }}"></script>
+<script src="{% static 'assets/js/loader.js' %}?v={{ static_version }}"></script>

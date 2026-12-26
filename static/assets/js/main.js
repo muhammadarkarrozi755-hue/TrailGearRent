@@ -16,8 +16,8 @@ const TESTIMONIALS = [
 // ---------- Render testimoni (2x seperti loop asli) ----------
 const testiSlider = document.getElementById("testiSlider");
 if (testiSlider) {
-  const star = '<img src="assets/img/icons/star-black.svg" alt="Bintang">';
-  const avatar = "assets/img/avatar/avatar.jpg";
+  const star = '<img src="/static/assets/img/icons/star-black.svg" alt="Bintang">';
+  const avatar = "/static/assets/img/avatar/avatar.jpg";
   const card = t => `
     <div class="card-testimonial wow">
       <div class="testi-stars">${star.repeat(5)}</div>
@@ -267,29 +267,6 @@ updateReturnDate();
 renderDurasiList();
 renderCalendar(viewYear, viewMonth);
 
-// ---------- Dropdown kategori ----------
-const kategoriItem = document.getElementById("kategoriItem");
-if (kategoriItem) {
-  const link = kategoriItem.querySelector(".nav-link");
-  link.addEventListener("click", e => {
-    e.preventDefault();
-    kategoriItem.classList.toggle("open");
-  });
-  // hover di desktop
-  kategoriItem.addEventListener("mouseenter", () => {
-    kategoriItem.classList.add("open");
-  });
-  kategoriItem.addEventListener("mouseleave", () => {
-    kategoriItem.classList.remove("open");
-  });
-  // tutup jika klik di luar
-  document.addEventListener("click", e => {
-    if (!kategoriItem.contains(e.target)) {
-      kategoriItem.classList.remove("open");
-    }
-  });
-}
-
 // ---------- Sticky header + scroll-top ----------
 const header = document.getElementById("header");
 const scrollTop = document.getElementById("scrollTop");
@@ -301,26 +278,6 @@ function onScroll() {
 window.addEventListener("scroll", onScroll, { passive: true });
 onScroll();
 scrollTop.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
-
-// ---------- Hamburger (mobile) ----------
-const hamburger = document.getElementById("hamburger");
-const mainNav = document.getElementById("mainNav");
-if (hamburger) {
-  hamburger.addEventListener("click", e => {
-    e.stopPropagation();
-    mainNav.classList.toggle("open");
-  });
-  document.addEventListener("click", e => {
-    if (!mainNav.contains(e.target)) mainNav.classList.remove("open");
-  });
-}
-
-// ---------- Navigasi Login (Fallback Handlers) ----------
-document.querySelectorAll(".login-link").forEach(btn => {
-  btn.addEventListener("click", () => {
-    window.location.href = "login.html";
-  });
-});
 
 // ---------- Fade-in on scroll (pengganti wow.js) ----------
 const io = new IntersectionObserver(entries => {

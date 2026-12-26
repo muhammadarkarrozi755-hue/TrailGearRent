@@ -48,8 +48,24 @@ SKIP_METHODS = frozenset({"OPTIONS"})
 #: Body lebih besar dari ini tidak dibaca isinya (hanya panjangnya dicatat).
 MAX_BODY_BYTES = 2048
 
-NIK_RE = re.compile(r"\b(\d{4})\d{8}(\d{4})\b")
-PHONE_RE = re.compile(r"\b(08\d{2})\d{3,6}(\d{3,4})\b")
+SENSITIVE_ROUTE_PREFIXES = (
+    "/login/",
+    "/register/",
+    "/password/",
+    "/password-",
+    "/dashboard/admin/users/",
+)
+
+NIK_RE = re.compile(r"\b(\d{4})[\s-]?\d{4}[\s-]?\d{4}[\s-]?(\d{4})\b")
+PHONE_RE = re.compile(r"(?<!\d)(\+?628\d{2}|08\d{2})[\s-]?\d{3,6}[\s-]?(\d{3,4})\b")
+EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_SENSITIVE_KEYS = (
+    r"password\w*|old_password|new_password|current_password|password_confirmation|"
+    r"csrfmiddlewaretoken|api_key|access_token|refresh_token|token|secret|"
+    r"authorization|id_card_number|phone_number|email|sessionid"
+)
+_SENSITIVE_JSON_RE = re.compile(rf'(?i)"({_SENSITIVE_KEYS})"\s*:\s*"[^"]*"')
+_SENSITIVE_KV_RE = re.compile(rf"(?i)\b({_SENSITIVE_KEYS})=([^&\s]+)")
 SPACE_RE = re.compile(r"\s+")
 
 _local = threading.local()
@@ -60,14 +76,24 @@ def _sha(text: str, length: int = 64) -> str:
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:length]
 
 
+def _is_sensitive_route(path: str) -> bool:
+    norm = (path or "/").rstrip("/") or "/"
+    return norm in ("/login", "/register") or (path or "/").startswith(
+        SENSITIVE_ROUTE_PREFIXES
+    )
+
+
 def mask_pii(text: str) -> str:
-    """Samarkan NIK (16 digit) dan nomor telepon Indonesia.
+    """Samarkan NIK (16 digit), nomor telepon, email, dan field sensitif.
 
     Dilakukan **sebelum** apa pun disimpan, termasuk saat CAPTURE_PAYLOAD
-    aktif — supaya tabel telemetri tidak pernah menjadi salinan PII.
+    aktif — supaya tabel telemetri tidak pernah menjadi salinan PII/kredensial.
     """
     if not text:
         return ""
+    text = _SENSITIVE_JSON_RE.sub(r'"\1": "[REDACTED]"', text)
+    text = _SENSITIVE_KV_RE.sub(r"\1=[REDACTED]", text)
+    text = EMAIL_RE.sub("[EMAIL]", text)
     text = NIK_RE.sub(r"\1********\2", text)
     text = PHONE_RE.sub(r"\1****\2", text)
     return text
@@ -144,15 +170,24 @@ class RequestTelemetryMiddleware:
         try:
             from .models import RequestEvent
 
-            payload = self._payload(request)
-            digest = _sha(payload) if payload else ""
-            snip = mask_pii(normalize(payload))[:240] if (self.capture_payload and payload) else ""
+            raw_body_text = self._safe_body_text(request)
+            sensitive_route = _is_sensitive_route(path)
+            payload = self._payload(request, body_text=raw_body_text)
+            digest = _sha(payload) if (payload and not sensitive_route) else ""
+            body_digest = (
+                _sha(raw_body_text) if (raw_body_text and not sensitive_route) else ""
+            )
+            snip = (
+                mask_pii(normalize(payload))[:240]
+                if (self.capture_payload and payload and not sensitive_route)
+                else ""
+            )
 
             # Matcher dijalankan DI SINI, pada payload yang sedang lewat —
             # bukan dari data tersimpan. Dengan begitu deteksi injeksi tetap
             # bekerja walau CAPTURE_PAYLOAD dimatikan: yang disimpan hanya
             # nama sinyalnya, bukan payload-nya.
-            body_keys = self._body_keys(request)
+            body_keys = self._body_keys(request, body_text=raw_body_text)
             # `None` = belum diperiksa (tidak ada payload / matcher gagal),
             # `[]` = sudah dipindai dan bersih. Dua hal ini berbeda dan tidak
             # boleh disamakan dengan daftar kosong (lihat secops/models.py).
@@ -179,7 +214,7 @@ class RequestTelemetryMiddleware:
                 query_keys=list(request.GET.keys())[:20],
                 body_keys=body_keys[:20],
                 payload_digest=digest,
-                body_digest=_sha(request.body.decode("utf-8", "replace")) if self._body_available(request) else "",
+                body_digest=body_digest,
                 payload_snip=snip,
                 signals=signals,
                 user_id=getattr(getattr(request, "user", None), "pk", None),
@@ -209,31 +244,42 @@ class RequestTelemetryMiddleware:
 
     def _body_available(self, request) -> bool:
         length = self._content_length(request)
-        if not length or length > self.max_body:
+        if length <= 0 or length > self.max_body:
             return False
-        if "multipart/form-data" in (request.META.get("CONTENT_TYPE") or ""):
+        ctype = (request.META.get("CONTENT_TYPE") or "").lower()
+        if "multipart/form-data" in ctype:
             return False
         return True
 
-    def _payload(self, request) -> str:
+    def _safe_body_text(self, request) -> str:
+        if not self._body_available(request):
+            return ""
+        try:
+            return request.body.decode("utf-8", "replace")
+        except Exception:  # pragma: no cover - stream sudah terbaca / body rusak
+            return ""
+
+    def _payload(self, request, *, body_text: str | None = None) -> str:
         parts = [request.META.get("QUERY_STRING", "")]
-        if self._body_available(request):
-            try:
-                parts.append(request.body.decode("utf-8", "replace"))
-            except Exception:  # pragma: no cover - body rusak
-                pass
+        if body_text is None:
+            body_text = self._safe_body_text(request)
+        if body_text:
+            parts.append(body_text)
         return "&".join(part for part in parts if part)[:4 * 1024]
 
-    def _body_keys(self, request) -> list[str]:
+    def _body_keys(self, request, *, body_text: str | None = None) -> list[str]:
         if not self._body_available(request):
             return []
         ctype = (request.META.get("CONTENT_TYPE") or "").lower()
         try:
             if "json" in ctype:
-                data = json.loads(request.body.decode("utf-8", "replace"))
+                text = self._safe_body_text(request) if body_text is None else body_text
+                if not text:
+                    return []
+                data = json.loads(text)
                 return list(data.keys()) if isinstance(data, dict) else []
             return list(request.POST.keys())
-        except Exception:  # pragma: no cover - body bukan JSON valid
+        except Exception:  # pragma: no cover - body bukan JSON valid / stream tertutup
             return []
 
     @staticmethod

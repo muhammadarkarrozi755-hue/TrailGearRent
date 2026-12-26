@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Security Console — TrailGear Rent</title>
   <link rel="stylesheet" href="{% static 'css/fonts.css' %}">
-  <link rel="stylesheet" href="{% static 'secops/console.css' %}">
+  <link rel="stylesheet" href="{% static 'secops/console.css' %}?v={{ static_version }}">
 </head>
 <body>
 
@@ -161,6 +161,6 @@
 </main>
 
 {{ bootstrap|json_script:"secops-bootstrap" }}
-<script src="{% static 'secops/console.js' %}"></script>
+<script src="{% static 'secops/console.js' %}?v={{ static_version }}"></script>
 </body>
 </html>

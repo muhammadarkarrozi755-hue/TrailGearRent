@@ -23,12 +23,15 @@ if HAS_DJANGO:  # pragma: no branch
     from django.contrib.auth import get_user_model
     from django.test import TestCase
 
-    from accounts.roles import ROLE_ADMIN, ensure_roles, set_role
+    from accounts.roles import ROLE_ADMIN, ROLE_CUSTOMER, assign_role, ensure_roles
 else:  # pragma: no cover
     TestCase = object  # type: ignore[assignment,misc]
 
 TEMPLATE = (
     Path(__file__).resolve().parent.parent / "templates" / "secops" / "console.html"
+)
+CONSOLE_JS = (
+    Path(__file__).resolve().parent.parent / "static" / "secops" / "console.js"
 )
 
 
@@ -45,14 +48,39 @@ class ConsoleTemplateTests(unittest.TestCase):
         self.assertIn('id="http-status"', html)
 
 
+    def test_tidak_ada_inline_script_eksekusi(self):
+        html = TEMPLATE.read_text(encoding="utf-8")
+        # Hanya tag <script> dengan src= atau type="application/json" (json_script) yang diizinkan CSP strict.
+        import re
+
+        for attrs, body in re.findall(r"<script\b([^>]*)>(.*?)</script>", html, flags=re.S | re.I):
+            self.assertTrue(
+                "src=" in attrs or 'type="application/json"' in attrs,
+                msg=f"Inline executable <script> ditemukan: {attrs!r}",
+            )
+
+    def test_console_js_escapes_untrusted_html(self):
+        js = CONSOLE_JS.read_text(encoding="utf-8")
+        self.assertIn("function escapeHtml", js)
+        for token in (
+            "escapeHtml(String(event.message)",
+            "escapeHtml(det.detail",
+            "escapeHtml(who)",
+            "escapeHtml(actorLabel(event))",
+        ):
+            self.assertIn(token, js)
+
+
 @unittest.skipUnless(HAS_DJANGO, "butuh Django")
 class ConsolePageTests(TestCase):
     def setUp(self):
         ensure_roles()
         self.user = get_user_model().objects.create_user(
-            username="admin_console", password="x" * 12
+            username="admin_console",
+            email="admin_console@example.com",
+            password="x" * 12,
         )
-        set_role(self.user, ROLE_ADMIN)
+        assign_role(self.user, ROLE_ADMIN)
 
     def test_admin_melihat_wadah_status_http(self):
         self.client.force_login(self.user)

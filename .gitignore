@@ -8,29 +8,18 @@ env/
 .env.*
 !.env.example
 
-# Backup database — berisi PII pelanggan (NIK, telepon, referensi bukti bayar).
-# Tidak boleh pernah ikut repo: `git add -A` dulu akan menyeret semuanya.
-*.dump
-*.sql
-*.sql.gz
-*.dump.bak
-*.backup
-backups/
-
-# Tool/laporan audit ofensif: lokal saja
-sniff_pg.py
-trailgear-verifikasi/
-praktikum_modul*/
-sesi-hermes.txt
-
 # Python
 __pycache__/
 *.py[cod]
 *.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
 
 # Django
 *.log
 db.sqlite3
+db.sqlite3-journal
 staticfiles/
 logs/
 .cache/
@@ -38,6 +27,12 @@ logs/
 media/
 backup_data_local.json
 *.json.bak
+*.sql
+!scripts/pg_hardening_p2.sql
+*.dump
+*.enc
+*.bak
+*.tmp
 
 # Agent / IDE / OS
 .agents/
@@ -46,13 +41,15 @@ skills-lock.json
 .idea/
 Thumbs.db
 desktop.ini
+.DS_Store
 
-# docs/ — laporan, bukti & screenshot audit: LOKAL SAJA, jangan pernah push
-docs/
+# Plan & rencana
+plans/
+rencana/
+*plan*.md
+*rencana*.md
 
-# Graphify knowledge graph output
-graphify-out/
-
-# Hermes agent scaffolding (lokal)
-.hermes/
-AGENTS.md
+# Honeypot (jangan masuk repo)
+accounts/honeypot.py
+templates/honeypot/
+*honeypot*

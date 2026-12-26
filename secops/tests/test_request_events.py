@@ -113,6 +113,44 @@ class MiddlewareTests(TestCase):
         self.assertIn("3301********9012", row.payload_snip)
         self.assertNotIn("3301123456789012", row.payload_snip)
 
+    def test_capture_payload_redacts_secrets_emails_plus62_and_spaced_nik_and_skips_auth_routes(self):
+        mw = _middleware()
+        mw.capture_payload = True
+        mw(
+            self._request(
+                "/orders/1/?password=SuperSecret123&email=user@example.com&phone=%2B6281234567890&nik=3301%201234%205678%209012"
+            )
+        )
+        row = self.model.objects.order_by("-id").first()
+        for sensitive in ("SuperSecret123", "user@example.com", "6281234567890", "1234 5678"):
+            self.assertNotIn(sensitive, row.payload_snip)
+
+        mw(self._request("/login/", method="post", data={"username": "u1", "password": "MyLoginPass!9"}))
+        auth_row = self.model.objects.order_by("-id").first()
+        self.assertEqual(auth_row.payload_snip, "")
+
+    def test_body_available_rejects_negative_len_case_insensitive_multipart_and_survives_raw_post_error(self):
+        from django.http.request import RawPostDataException
+        from unittest import mock
+
+        mw = _middleware()
+        req_neg = self._request("/orders/1/", method="post")
+        req_neg.META["CONTENT_LENGTH"] = "-1"
+        self.assertFalse(mw._body_available(req_neg))
+
+        req_mp = self._request("/orders/1/", method="post")
+        req_mp.META["CONTENT_LENGTH"] = "50"
+        req_mp.META["CONTENT_TYPE"] = "Multipart/Form-Data; boundary=abc"
+        self.assertFalse(mw._body_available(req_mp))
+
+        req_raw_err = self._request("/orders/1/", method="post")
+        req_raw_err.META["CONTENT_LENGTH"] = "20"
+        req_raw_err.META["CONTENT_TYPE"] = "application/json"
+        with mock.patch.object(type(req_raw_err), "body", new_callable=mock.PropertyMock, side_effect=RawPostDataException("consumed")):
+            resp = mw(req_raw_err)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self.model.objects.filter(path="/orders/1/").count(), 1)
+
     def test_static_dilewati(self):
         _middleware()(self._request("/static/css/x.css"))
         self.assertEqual(self.model.objects.count(), 0)

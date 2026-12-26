@@ -61,6 +61,27 @@ class LogParserTests(unittest.TestCase):
         self.assertEqual(env.attrs["jalur"], "staff_order_lookup")
         self.assertEqual(env.severity, "high")
 
+    def test_json_quoted_desc_from_accounts_security_is_unquoted(self):
+        quoted_line = (
+            "2026-12-24 19:37:55,577 | INFO | trailgear.security | "
+            "event=PII_REVEALED status=SUCCESS ip=127.0.0.1 user_id=1 "
+            'desc="order=TG-20261224-0001 nik=3301********0099 phone=0812****8899 jalur=order_detail"'
+        )
+        env = self.parser.parse(quoted_line)
+        assert env is not None
+        self.assertEqual(env.target["order"], "TG-20261224-0001")
+        self.assertEqual(env.attrs["jalur"], "order_detail")
+        self.assertEqual(env.attrs["phone"], "0812****8899")
+
+    def test_ip_none_string_normalized_to_none(self):
+        line = (
+            "2026-12-24 19:37:55,577 | INFO | trailgear.security | "
+            'event=ADMIN_USER_UPDATED status=SUCCESS ip=None user_id=2 desc="action=cli"'
+        )
+        env = self.parser.parse(line)
+        assert env is not None
+        self.assertIsNone(env.network.ip)
+
     def test_csrf_dari_logger_lain_diklasifikasikan(self):
         env = self.parser.parse(CSRF_LINE)
         assert env is not None

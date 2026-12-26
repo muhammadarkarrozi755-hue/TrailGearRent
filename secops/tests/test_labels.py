@@ -9,13 +9,18 @@ from __future__ import annotations
 
 import unittest
 
-from secops.taxonomy import EVENT_TAXONOMY, LABELS, label_of
+from secops.taxonomy import CAT_ADMIN, EVENT_TAXONOMY, INFO, LABELS, classify, label_of
 
 
 class LabelCoverageTests(unittest.TestCase):
     def test_semua_tipe_taxonomy_punya_label(self):
         hilang = sorted(set(EVENT_TAXONOMY) - set(LABELS))
         self.assertEqual(hilang, [], f"tipe tanpa label: {hilang}")
+
+    def test_semua_label_punya_taxonomy(self):
+        tanpa_tax = sorted(set(LABELS) - set(EVENT_TAXONOMY))
+        self.assertEqual(tanpa_tax, [], f"label tanpa taxonomy: {tanpa_tax}")
+        self.assertEqual(classify("SECURITY_CONSOLE_VIEWED"), (CAT_ADMIN, INFO))
 
     def test_label_bukan_ulangan_kode(self):
         for kode, label in LABELS.items():

@@ -1,23 +1,17 @@
-# Gate keamanan TrailGear Rent.
+# Gate keamanan otomatis TrailGear Rent (GitHub Actions).
 #
-# Tiga job, tiga pertanyaan berbeda:
-#   1. deploy-checks  -> apakah konfigurasi produksi masih aman? (check --deploy)
-#   2. tests          -> apakah kontrol keamanan masih berperilaku? (suite test)
-#   3. supply-chain   -> apakah dependensi/kode/rahasia masih bersih?
-#
-# Nomor 1 adalah gate yang paling murah dan paling sering menyelamatkan:
-# `manage.py check --deploy --fail-level WARNING` akan gagal setiap kali
-# seseorang melemahkan setting transport (DEBUG, cookie Secure, HSTS, admin
-# di path default, dsb) — sesuatu yang tidak pernah terlihat di code review.
+# Tiga job:
+#   1. deploy-checks -> pastikan profil produksi fail-closed lolos check --deploy
+#   2. tests         -> jalankan seluruh test suite di PostgreSQL 18
+#   3. supply-chain  -> audit CVE dependensi, pola kode (bandit), dan secret (gitleaks)
 
 name: security
 
 on:
   push:
-    branches: [main, "security/**", "arkunn"]
+    branches: [main, "feat/**", "fix/**", "security/**"]
   pull_request:
   schedule:
-    # Audit dependensi berkala: CVE baru muncul tanpa perubahan kode.
     - cron: "0 3 * * 1"
   workflow_dispatch:
 
@@ -26,72 +20,80 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # 1. Konfigurasi produksi harus lolos check --deploy tanpa warning.
-  # ---------------------------------------------------------------------------
   deploy-checks:
-    name: Django deploy checks (profile produksi)
+    name: Django deploy checks (profil produksi)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
           cache-dependency-path: requirements.txt
 
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Verifikasi sinkronisasi migrasi
+        env:
+          DJANGO_SKIP_DOTENV: "1"
+          DJANGO_DEBUG: "False"
+          DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4 # gitleaks:allow
+          FIELD_ENCRYPTION_KEYS: k1:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI= # gitleaks:allow
+          FIELD_HASH_PEPPER: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc # gitleaks:allow
+          DJANGO_ALLOWED_HOSTS: trailgear.example
+        run: python manage.py makemigrations --check --dry-run
+
       - name: manage.py check --deploy
         env:
-          DJANGO_ENV: production
-          # Kunci khusus CI: bukan rahasia, hanya harus lolos heuristik
-          # "panjang >= 50 dan bukan placeholder". Jangan pakai di server.
-          DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4
+          DJANGO_SKIP_DOTENV: "1"
+          DJANGO_DEBUG: "False"
+          DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4 # gitleaks:allow
+          FIELD_ENCRYPTION_KEYS: k1:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI= # gitleaks:allow
+          FIELD_HASH_PEPPER: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc # gitleaks:allow
           DJANGO_ALLOWED_HOSTS: trailgear.example
           DJANGO_BEHIND_PROXY: "True"
           DJANGO_TRUSTED_PROXY_IPS: 10.0.0.0/8
           DJANGO_CSRF_TRUSTED_ORIGINS: https://trailgear.example
-          DJANGO_EMAIL_BACKEND: smtp
-          DJANGO_EMAIL_HOST: smtp.example
-          DJANGO_ENABLE_DJANGO_ADMIN: "False"
-          DJANGO_ADMIN_URL: panel-7f3a91/
+          DJANGO_SECURE_HSTS_PRELOAD: "True"
           DB_SSLMODE: require
         run: python manage.py check --deploy --fail-level WARNING
 
-  # ---------------------------------------------------------------------------
-  # 2. Suite test dengan PostgreSQL sungguhan (rate limit memakai advisory
-  #    lock dan DatabaseCache, jadi SQLite tidak cukup).
-  # ---------------------------------------------------------------------------
   tests:
-    name: Test suite (PostgreSQL)
+    name: Test suite (PostgreSQL 18)
     runs-on: ubuntu-latest
 
     services:
       postgres:
-        image: postgres:16
+        image: postgres:18
         env:
           POSTGRES_DB: tg_ci
-          POSTGRES_USER: tg
-          POSTGRES_PASSWORD: tg
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_password
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U tg -d tg_ci"
+          --health-cmd "pg_isready -U postgres -d tg_ci"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
 
     env:
-      DJANGO_ENV: development
+      DJANGO_SKIP_DOTENV: "1"
       DJANGO_DEBUG: "False"
-      DJANGO_ALLOWED_HOSTS: 127.0.0.1,localhost
-      DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4
+      DJANGO_ENABLE_ADMIN: "True"
+      DJANGO_SECRET_KEY: ci-only-4f8b1d9c7a2e6f0b5c3d8e1a9f4b7c2d6e0a3f8b1c5d9e2a7b4f0c3d6e9a1b4 # gitleaks:allow
+      FIELD_ENCRYPTION_KEYS: k1:QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI= # gitleaks:allow
+      FIELD_HASH_PEPPER: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc # gitleaks:allow
+      DJANGO_ALLOWED_HOSTS: 127.0.0.1,localhost,testserver
+      DJANGO_SECURE_COOKIES: "False"
+      DJANGO_SECURE_SSL_REDIRECT: "False"
+      DJANGO_SECURE_HSTS_SECONDS: "0"
+      DJANGO_CACHE_BACKEND: file
       DB_NAME: tg_ci
-      DB_USER: tg
-      DB_PASSWORD: tg
+      DB_USER: postgres
+      DB_PASSWORD: ci_postgres_password
       DB_HOST: 127.0.0.1
       DB_PORT: "5432"
       DB_SSLMODE: disable
@@ -101,22 +103,24 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
           cache-dependency-path: requirements.txt
 
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Siapkan tabel cache rate limit
-        run: python manage.py createcachetable
+      - name: Siapkan role least-privilege tg_user untuk test hardening DB
+        run: |
+          python -c "
+          import psycopg
+          with psycopg.connect('host=127.0.0.1 port=5432 dbname=tg_ci user=postgres password=ci_postgres_password', autocommit=True) as conn:
+              conn.execute(\"DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tg_user') THEN CREATE ROLE tg_user LOGIN PASSWORD 'ci_tg_user_pass' NOCREATEDB NOSUPERUSER NOCREATEROLE; END IF; END \$\$;\")
+          "
 
-      - name: Jalankan test
-        run: python manage.py test accounts rentals catalog -v 2
+      - name: Jalankan test suite PostgreSQL 18
+        run: python manage.py test accounts catalog rentals config.tests_safe_errors secops --noinput -v 2
 
-  # ---------------------------------------------------------------------------
-  # 3. Rantai pasok: CVE dependensi, pola berbahaya, dan rahasia ter-commit.
-  # ---------------------------------------------------------------------------
   supply-chain:
     name: Supply chain (pip-audit, bandit, gitleaks)
     runs-on: ubuntu-latest
@@ -125,7 +129,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
           cache-dependency-path: requirements.txt
 
@@ -133,21 +137,15 @@ jobs:
         run: pip install -r requirements.txt pip-audit bandit
 
       - name: pip-audit (CVE dependensi)
-        # --strict membuat advisory apa pun menggagalkan build. Kalau ini
-        # menghalangi rilis darurat, turunkan ke `|| true` dan buka issue
-        # perbaikan — jangan dihapus.
         run: pip-audit -r requirements.txt --strict
 
       - name: bandit (pola berbahaya, medium ke atas)
         run: |
-          bandit -r accounts catalog rentals config \
-            --exclude "*/tests*.py,*/migrations/*,*/management/*" \
+          bandit -r accounts catalog rentals config secops \
+            --exclude "*/tests*.py,*/tests/*,*/migrations/*,*/management/*" \
             -ll -q
 
       - name: gitleaks (rahasia di working tree)
-        # Working tree saja, bukan seluruh riwayat: riwayat repo ini masih
-        # memuat dump/hasil audit lama, sehingga scan penuh akan merah
-        # permanen dan gate-nya jadi diabaikan orang.
         run: |
           docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
             detect --source /repo --no-git --redact --verbose

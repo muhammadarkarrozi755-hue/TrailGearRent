@@ -61,6 +61,15 @@
 
   function fmt(n) { return Number(n || 0).toLocaleString("id-ID"); }
 
+  function escapeHtml(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   // Pelaku: nama user > identifier yang dicoba > user#id > anonim.
   // Login yang gagal tidak punya user_id (2.120 dari 2.459 baris), tetapi
   // menyimpan `identifier` — yaitu username yang dicoba. Tanpa ini, seluruh
@@ -77,7 +86,7 @@
     // Aplikasi menyimpan `identifier_hash` (bukan username) untuk sebagian
     // besar login gagal. Hash tetap berguna: ia stabil, sehingga percobaan
     // berulang terhadap akun yang sama bisa dikenali tanpa membuka identitas.
-    var identifierHash = event.attrs && event.attrs.identifier_hash;
+    var identifierHash = event.attrs && (event.attrs.identifier_hash || event.attrs.id_hash);
     if (identifierHash) {
       return "id#" + String(identifierHash).slice(0, 8) + " · hash";
     }
@@ -209,9 +218,9 @@
       return;
     }
 
-    var html = "<h3>" + node.title + "</h3><dl>";
-    html += "<dt>Kategori</dt><dd>" + node.id + "</dd>";
-    html += "<dt>Event</dt><dd>" + node.count + "</dd>";
+    var html = "<h3>" + escapeHtml(node.title) + "</h3><dl>";
+    html += "<dt>Kategori</dt><dd>" + escapeHtml(node.id) + "</dd>";
+    html += "<dt>Event</dt><dd>" + escapeHtml(node.count) + "</dd>";
 
     if (node.id !== "root") {
       var typeMap = state.summary.type_map || {};
@@ -222,16 +231,16 @@
         })
         .slice(0, 3);
       types.forEach(function (t) {
-        html += "<dt>" + t + "</dt><dd>" + fmt(state.summary.by_type[t]) + "</dd>";
+        html += "<dt>" + escapeHtml(t) + "</dt><dd>" + fmt(state.summary.by_type[t]) + "</dd>";
       });
     } else {
       var facet = (state.summary.facets || {})[node.id] || {};
       var topIp = Object.keys(facet.ips || {})[0];
       var topActor = Object.keys(facet.actors || {})[0];
       var topType = Object.keys(facet.types || {})[0];
-      if (topIp) html += "<dt>IP utama</dt><dd>" + topIp + " (" + fmt(facet.ips[topIp]) + ")</dd>";
-      if (topActor) html += "<dt>Pelaku</dt><dd>user#" + topActor + " (" + fmt(facet.actors[topActor]) + ")</dd>";
-      if (topType) html += "<dt>Tipe</dt><dd>" + topType + "</dd>";
+      if (topIp) html += "<dt>IP utama</dt><dd>" + escapeHtml(topIp) + " (" + fmt(facet.ips[topIp]) + ")</dd>";
+      if (topActor) html += "<dt>Pelaku</dt><dd>user#" + escapeHtml(topActor) + " (" + fmt(facet.actors[topActor]) + ")</dd>";
+      if (topType) html += "<dt>Tipe</dt><dd>" + escapeHtml(topType) + "</dd>";
       var det = ((state.summary.detections || {}).by_category || {})[node.id] || 0;
       html += "<dt>Deteksi</dt><dd>" + fmt(det) + "</dd>";
     }
@@ -257,7 +266,7 @@
         : (src.error ? "error" : "");
       // health() mengirim kunci `source`; sebagian sumber memakai `name`.
       var label = src.name || src.source || "sumber";
-      chip.innerHTML = "<i></i>" + label + (detail ? " · " + detail : "");
+      chip.innerHTML = "<i></i>" + escapeHtml(label) + (detail ? " · " + escapeHtml(detail) : "");
       chip.title = JSON.stringify(src);
       chips.appendChild(chip);
     });
@@ -328,7 +337,7 @@
     }
     ips.forEach(function (ip) {
       var li = document.createElement("li");
-      li.innerHTML = "<span>" + ip + '</span><span class="n">' + fmt(summary.top_ips[ip]) + "</span>";
+      li.innerHTML = "<span>" + escapeHtml(ip) + '</span><span class="n">' + fmt(summary.top_ips[ip]) + "</span>";
       ipList.appendChild(li);
     });
 
@@ -341,7 +350,7 @@
       actors.forEach(function (row) {
         var li = document.createElement("li");
         var label = row.username ? row.username : "user#" + row.user_id;
-        li.innerHTML = "<span>" + label + '</span><span class="n">' + fmt(row.count) + "</span>";
+        li.innerHTML = "<span>" + escapeHtml(label) + '</span><span class="n">' + fmt(row.count) + "</span>";
         actorList.appendChild(li);
       });
     }
@@ -368,18 +377,21 @@
       var shown = evidence.slice(0, 3).map(shortEvidence).join(" · ");
       var more = evidence.length > 3 ? " +" + (evidence.length - 3) + " lagi" : "";
 
+      var sevClass = String(det.severity || "info").replace(/[^a-z0-9_-]/gi, "");
+      var sevShort = escapeHtml(String(det.severity || "info").slice(0, 8).toUpperCase());
+
       li.innerHTML =
-        '<span class="sev sev-' + det.severity + '">' + det.severity.slice(0, 8).toUpperCase() + "</span>" +
-        '<span class="what">' + det.title +
-        '<small class="meta">' + det.rule_id + " · " + kindIcon + " " + who +
+        '<span class="sev sev-' + sevClass + '">' + sevShort + "</span>" +
+        '<span class="what">' + escapeHtml(det.title) +
+        '<small class="meta">' + escapeHtml(det.rule_id) + " · " + kindIcon + " " + escapeHtml(who) +
         " · " + fmt(det.count) + " event · jendela " + fmt(Math.round((det.window_s || 0) / 60)) + "m" +
         "</small>" +
-        (det.detail ? '<small class="detail">' + det.detail + "</small>" : "") +
+        (det.detail ? '<small class="detail">' + escapeHtml(det.detail) + "</small>" : "") +
         (evidence.length
-          ? '<small class="ev">bukti ' + fmt(evidence.length) + ": " + shown + more + "</small>"
+          ? '<small class="ev">bukti ' + fmt(evidence.length) + ": " + escapeHtml(shown) + more + "</small>"
           : '<small class="ev ev-none">tanpa sampel bukti</small>') +
         "</span>" +
-        '<span class="when">' + when + "</span>";
+        '<span class="when">' + escapeHtml(when) + "</span>";
 
       // Tooltip tetap ada sebagai jalur lengkap (semua bukti), bukan satu-satunya.
       li.title = (det.detail || "") + "\nkeyakinan: " + det.confidence +
@@ -423,7 +435,7 @@
     if (!Array.isArray(sig) || sig.length === 0) {
       return ' <span class="sig sig-clean" title="Sudah dipindai: tidak ada pola injeksi">bersih</span>';
     }
-    var names = sig.map(function (s) { return String(s).replace(/[<>&"]/g, ""); }).join(", ");
+    var names = escapeHtml(sig.join(", "));
     return ' <span class="sig sig-hit" title="Pola terdeteksi: ' + names + '">&#9873; ' +
       sig.length + " pola</span>";
   }
@@ -456,11 +468,11 @@
     var action = event.label || event.event_type;
     row.title = event.event_type + (event.status ? " · status " + event.status : "");
     row.innerHTML =
-      '<span class="t">' + prettyTime(event.ts) + "</span>" +
-      '<span class="l-' + level + '">[' + action + "]</span>" +
-      "<span>" + actorLabel(event) +
-      (event.network && event.network.ip ? " · " + event.network.ip : "") +
-      (event.message ? " · " + event.message.slice(0, 60) : "") +
+      '<span class="t">' + escapeHtml(prettyTime(event.ts)) + "</span>" +
+      '<span class="l-' + level + '">[' + escapeHtml(action) + "]</span>" +
+      "<span>" + escapeHtml(actorLabel(event)) +
+      (event.network && event.network.ip ? " · " + escapeHtml(event.network.ip) : "") +
+      (event.message ? " · " + escapeHtml(String(event.message).slice(0, 60)) : "") +
       signalsBadge(event) + "</span>";
     term.appendChild(row);
 

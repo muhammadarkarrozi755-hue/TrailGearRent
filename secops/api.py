@@ -21,6 +21,10 @@ from typing import Any
 from django.conf import settings
 from django.core.cache import cache
 from django.http import JsonResponse
+from django.views.decorators.http import require_GET
+
+from accounts.models import SecurityEvent
+from accounts.security import log_event
 
 from .envelope import iso_z
 from .registry import SourceRegistry
@@ -84,6 +88,13 @@ def admin_required(view):
                 status=401,
             )
         if not has_role(user, ROLE_ADMIN):
+            log_event(
+                request,
+                SecurityEvent.ACCESS_DENIED,
+                SecurityEvent.STATUS_BLOCKED,
+                user=user,
+                description=f"path={request.path} butuh=Admin",
+            )
             return JsonResponse(
                 {"ok": False, "error": "butuh role Admin", "code": "forbidden"},
                 status=403,
@@ -94,6 +105,7 @@ def admin_required(view):
 
 
 # -------------------------------------------------------------------- health
+@require_GET
 @admin_required
 def health(request):
     registry = build_registry()
@@ -113,11 +125,12 @@ def health(request):
 
 
 # -------------------------------------------------------------------- events
+@require_GET
 @admin_required
 def events(request):
     """Umpan peristiwa gabungan (audit + log), terbaru lebih dulu."""
     try:
-        limit = min(int(request.GET.get("limit", 100)), 500)
+        limit = min(max(int(request.GET.get("limit", 100)), 1), 500)
     except (TypeError, ValueError):
         limit = 100
 
@@ -157,6 +170,7 @@ def events(request):
 
 
 # ---------------------------------------------------------------- detections
+@require_GET
 @admin_required
 def detections(request):
     """Daftar temuan rule engine (tanpa agregat event)."""
@@ -184,6 +198,7 @@ def detections(request):
 
 
 # ------------------------------------------------------------------- summary
+@require_GET
 @admin_required
 def summary(request):
     """Agregat 24 jam terakhir (bisa diubah lewat `?hours=`)."""

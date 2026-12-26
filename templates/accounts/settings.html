@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="{% static 'assets/css/auth.css' %}?v=3">
   <link rel="stylesheet" href="{% static 'css/account.css' %}?v=3">
 </head>
-<body id="top">
+<body id="top" data-auto-hide-msg>
 
   {% include "partials/header.html" with header_solid=True %}
 
@@ -165,78 +165,6 @@
   {% include "partials/footer.html" %}
 
 
-  <script>
-    // Dropdown kategori
-    const kategoriItem = document.getElementById("kategoriItem");
-    kategoriItem.addEventListener("mouseenter", () => { if (window.innerWidth > 991) kategoriItem.classList.add("open"); });
-    kategoriItem.addEventListener("mouseleave", () => { if (window.innerWidth > 991) kategoriItem.classList.remove("open"); });
-    kategoriItem.querySelector(".nav-link").addEventListener("click", e => {
-      if (window.innerWidth <= 991) { e.preventDefault(); kategoriItem.classList.toggle("open"); }
-    });
-
-    // Hamburger
-    const hamburger = document.getElementById("hamburger");
-    const mainNav = document.getElementById("mainNav");
-    hamburger.addEventListener("click", e => { e.stopPropagation(); mainNav.classList.toggle("open"); });
-    document.addEventListener("click", e => { if (!mainNav.contains(e.target)) mainNav.classList.remove("open"); });
-
-    // Auto-hide notifikasi Django setelah 4 detik
-    setTimeout(() => {
-      document.querySelectorAll('.page-msg').forEach(el => el.remove());
-    }, 4000);
-
-    // Toggle lihat / sembunyikan password
-    document.querySelectorAll("[data-pass-toggle]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const wrap = btn.closest(".auth-input, .pass-field");
-        const input = wrap ? wrap.querySelector("input") : null;
-        if (!input) return;
-        const show = input.type === "password";
-        input.type = show ? "text" : "password";
-        btn.classList.toggle("is-visible", show);
-        btn.setAttribute("aria-pressed", show ? "true" : "false");
-        btn.setAttribute("aria-label", show ? "Sembunyikan password" : "Tampilkan password");
-        btn.setAttribute("title", show ? "Sembunyikan password" : "Tampilkan password");
-        const eye = btn.querySelector(".icon-eye");
-        const eyeOff = btn.querySelector(".icon-eye-off");
-        if (eye && eyeOff) {
-          eye.hidden = !show;
-          eye.style.display = show ? "block" : "none";
-          eyeOff.hidden = show;
-          eyeOff.style.display = show ? "none" : "block";
-        }
-      });
-    });
-    const passwordForm = document.getElementById("passwordForm");
-    if (passwordForm) {
-      passwordForm.addEventListener("submit", () => {
-        passwordForm.querySelectorAll(".pass-field input").forEach(el => {
-          el.type = "password";
-        });
-      });
-    }
-  </script>
-  <script>
-    // Dropdown akun: hover di desktop, klik di mobile
-    (function () {
-      const item = document.getElementById("accountItem");
-      if (!item) return;
-      const toggle = document.getElementById("accountToggle");
-      const open = () => { item.classList.add("open"); toggle.setAttribute("aria-expanded", "true"); };
-      const close = () => { item.classList.remove("open"); toggle.setAttribute("aria-expanded", "false"); };
-      item.addEventListener("mouseenter", () => { if (window.innerWidth > 991) open(); });
-      item.addEventListener("mouseleave", () => { if (window.innerWidth > 991) close(); });
-      toggle.addEventListener("click", e => {
-        e.preventDefault();
-        e.stopPropagation();
-        // Desktop: CSS :hover sudah membuka; klik hanya untuk mobile/touch.
-        if (window.innerWidth <= 991) {
-          item.classList.contains("open") ? close() : open();
-        }
-      });
-      document.addEventListener("click", e => { if (!item.contains(e.target)) close(); });
-    })();
-  </script>
   {% include "partials/loader.html" %}
 </body>
 </html>

@@ -10,12 +10,17 @@ Tidak memakai Pillow/python-magic. Pertahanan berlapis:
 """
 
 import os
+import re
 import uuid
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
 HEADER_SIZE = 32
+_PDF_ACTIVE_CONTENT_RE = re.compile(
+    rb"/(?:JavaScript|JS|OpenAction|AA|Launch)(?=[\s/<(\[\x00-\x20>]|$)",
+    re.IGNORECASE,
+)
 
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".pdf"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -118,6 +123,17 @@ def validate_payment_proof(uploaded_file) -> str:
         raise ValidationError(
             f"Isi berkas bukan {expected} yang valid. Berkas yang di-rename tidak diterima."
         )
+
+    if ext == ".pdf":
+        try:
+            uploaded_file.seek(0)
+            payload = uploaded_file.read(MAX_UPLOAD_BYTES + 1)
+        finally:
+            uploaded_file.seek(0)
+        if _PDF_ACTIVE_CONTENT_RE.search(payload):
+            raise ValidationError(
+                "Berkas PDF tidak boleh mengandung skrip atau aksi otomatis aktif."
+            )
 
     return ext
 

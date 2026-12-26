@@ -100,7 +100,9 @@
   width: 40px;
   height: 40px;
   border-radius: 8px;
-  background: var(--neutral-100) center/cover no-repeat;
+  background: var(--neutral-100);
+  object-fit: cover;
+  display: block;
   border: 1px solid var(--border);
   flex: 0 0 auto;
 }
@@ -205,6 +207,11 @@
   align-items: start;
 }
 .adm-split .panel + .panel { margin-top: 0; }
+
+/* ---------- Tabel padat area admin (7 kolom UAR / Log Keamanan) ---------- */
+body[data-dash="admin"] .dash-table { font-size: 13px; }
+body[data-dash="admin"] .dash-table th { font-size: 11.5px; padding: 10px 9px; }
+body[data-dash="admin"] .dash-table td { padding: 11px 9px; }
 
 @media (max-width: 991px) {
   .dash-side { position: static; max-height: none; overflow: visible; }

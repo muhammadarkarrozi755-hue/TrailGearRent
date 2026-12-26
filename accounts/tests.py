@@ -6,7 +6,9 @@ SQL injection, XSS, authorization, dan session handling.
 Jalankan:  python manage.py test accounts -v 2
 """
 
+import importlib.util
 import re
+import unittest
 from datetime import timedelta
 
 from django.conf import settings
@@ -67,9 +69,9 @@ class RegistrationTests(BaseAuthTest):
         self.assertEqual(user.first_name, "Budi")
         self.assertFalse(user.is_staff)
         self.assertFalse(user.is_superuser)
-        # Password di-hash Django, bukan plaintext.
+        # Password di-hash Django (Argon2id), bukan plaintext.
         self.assertNotEqual(user.password, GOOD_PASSWORD)
-        self.assertTrue(user.password.startswith("pbkdf2_sha256$"))
+        self.assertTrue(user.password.startswith("argon2$"))
         self.assertTrue(user.check_password(GOOD_PASSWORD))
         # Langsung terautentikasi
         self.assertEqual(int(self.client.session["_auth_user_id"]), user.pk)
@@ -97,7 +99,8 @@ class RegistrationTests(BaseAuthTest):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(User.objects.filter(username__iexact="budisan").count(), 1)
-        self.assertContains(response, "Data registrasi tidak dapat digunakan")
+        self.assertNotContains(response, "sudah digunakan")
+        self.assertContains(response, "Registrasi gagal. Periksa kembali data yang Anda masukkan.")
 
     def test_duplicate_username_case_insensitive(self):
         self.make_user(username="BudiSan", email="lain@example.com")
@@ -112,7 +115,8 @@ class RegistrationTests(BaseAuthTest):
         response = self.client.post(reverse("accounts:register"), self.register_payload())
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Data registrasi tidak dapat digunakan")
+        self.assertNotContains(response, "sudah terdaftar")
+        self.assertContains(response, "Registrasi gagal. Periksa kembali data yang Anda masukkan.")
         self.assertEqual(User.objects.count(), 1)
 
     def test_invalid_email_rejected(self):
@@ -476,7 +480,7 @@ class SecurityTests(BaseAuthTest):
         a = self.make_user(username="salt1", email="salt1@example.com")
         b = self.make_user(username="salt2", email="salt2@example.com")
         self.assertNotEqual(a.password, b.password)  # salt berbeda
-        self.assertTrue(a.password.startswith("pbkdf2_sha256$"))
+        self.assertTrue(a.password.startswith("argon2$"))
 
     def test_no_jwt_dependency(self):
         self.assertNotIn("rest_framework", settings.INSTALLED_APPS)
@@ -1333,7 +1337,8 @@ class CashierCustomersPageTests(TestCase):
         response = self.client.get(reverse("accounts:cashier_customers"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "pelanggan_a")
-        self.assertContains(response, "3301234567890001")
+        self.assertContains(response, "3301********0001")
+        self.assertNotContains(response, "3301234567890001")
         self.assertContains(response, "081200000001")
         self.assertContains(response, "Selalu Tepat Waktu")
         self.assertContains(response, "Pernah Terlambat")
@@ -1346,17 +1351,26 @@ class CashierCustomersPageTests(TestCase):
 
     def test_search_by_nik_and_phone(self):
         self.client.force_login(self.cashier)
-        response = self.client.get(
+        response = self.client.post(
             reverse("accounts:cashier_customers"), {"q": "3301234567890002"}
         )
         self.assertContains(response, "pelanggan_b")
         self.assertNotContains(response, "pelanggan_a")
 
-        response = self.client.get(
+        response = self.client.post(
             reverse("accounts:cashier_customers"), {"q": "081200000001"}
         )
         self.assertContains(response, "pelanggan_a")
         self.assertNotContains(response, "pelanggan_b")
+
+        resp_last4 = self.client.post(
+            reverse("accounts:cashier_customers"), {"q": "0002"}
+        )
+        self.assertContains(resp_last4, "pelanggan_b")
+        resp_62 = self.client.post(
+            reverse("accounts:cashier_customers"), {"q": "+6281200000001"}
+        )
+        self.assertContains(resp_62, "pelanggan_a")
 
     def test_tab_active_and_overdue_filters(self):
         self.client.force_login(self.cashier)
@@ -1446,19 +1460,17 @@ class UserAccessReviewTests(TestCase):
         )
         assign_role(self.cashier, ROLE_CASHIER)
 
-        # Simulasi akun Customer dengan privilege berlebih (is_staff=True)
+        # Simulasi akun Customer dengan privilege berlebih (is_staff=True akibat drift)
         self.overprivileged = User.objects.create_user(
             username="uar_excess",
             email="uar_excess@example.com",
             password=GOOD_PASSWORD,
-            is_staff=True,
         )
         assign_role(self.overprivileged, ROLE_CUSTOMER)
+        User.objects.filter(pk=self.overprivileged.pk).update(is_staff=True)
+        self.overprivileged.refresh_from_db()
 
     def test_admin_security_renders_uar_and_detects_excess_privilege(self):
-        from django.core.cache import cache
-
-        cache.clear()  # invalidasi cache UAR (TTL 300s) agar data segar
         self.client.force_login(self.admin)
         response = self.client.get(reverse("accounts:admin_security"))
         self.assertEqual(response.status_code, 200)
@@ -1784,6 +1796,41 @@ class AdminDashboardComprehensiveSecurityTests(TestCase):
             ).exists()
         )
 
+    def test_aud_h09_admin_product_edit_cannot_overwrite_stock_while_add_still_sets_initial_stock(self):
+        from catalog.models import InventoryLog, Product
+
+        self.client.force_login(self.admin)
+        prod = Product.objects.create(
+            category=self.category,
+            name="Matras Uji Stok",
+            slug="matras-uji-stok",
+            price_per_day=10000,
+            total_stock=5,
+            available_stock=3,
+        )
+        logs_before = InventoryLog.objects.filter(product=prod).count()
+
+        res = self.client.post(
+            reverse("accounts:admin_product_edit", args=[prod.pk]),
+            {
+                "category": self.category.pk,
+                "name": "Matras Uji Stok Renamed",
+                "price_per_day": 12000,
+                "price_type": "FLAT",
+                "total_stock": 999,
+                "available_stock": 999,
+                "condition": "SANGAT_BAIK",
+                "is_active": "1",
+            },
+        )
+        self.assertRedirects(res, reverse("accounts:admin_products"))
+        prod.refresh_from_db()
+        self.assertEqual(prod.name, "Matras Uji Stok Renamed")
+        self.assertEqual(prod.price_per_day, 12000)
+        self.assertEqual(prod.total_stock, 5)
+        self.assertEqual(prod.available_stock, 3)
+        self.assertEqual(InventoryLog.objects.filter(product=prod).count(), logs_before)
+
     def test_reject_payment_proof_and_maker_checker_enforcement(self):
         from datetime import date, timedelta
         from django.core.files.base import ContentFile
@@ -1897,6 +1944,1932 @@ class AdminDashboardComprehensiveSecurityTests(TestCase):
         self.assertEqual(csv_res.status_code, 200)
         csv_body = csv_res.content.decode("utf-8-sig")
         self.assertIn("'=CMD|", csv_body)
+
+
+class DeploymentReadinessTests(TestCase):
+    """Verifikasi kesiapan deploy produksi multi-VM (reverse proxy/LB, error pages, font lokal)."""
+
+    def _make_request(self, remote_addr="127.0.0.1", xff=None, real_ip=None):
+        from django.test import RequestFactory
+
+        meta = {"REMOTE_ADDR": remote_addr}
+        if xff is not None:
+            meta["HTTP_X_FORWARDED_FOR"] = xff
+        if real_ip is not None:
+            meta["HTTP_X_REAL_IP"] = real_ip
+        return RequestFactory().get("/login/", **meta)
+
+    @override_settings(TRUSTED_PROXY_IPS=set())
+    def test_client_ip_ignores_proxy_headers_when_no_trusted_proxy(self):
+        from . import ratelimit
+
+        req = self._make_request(
+            remote_addr="203.0.113.50",
+            xff="198.51.100.1",
+            real_ip="198.51.100.2",
+        )
+        self.assertEqual(ratelimit.client_ip(req), "203.0.113.50")
+
+    @override_settings(TRUSTED_PROXY_IPS={"127.0.0.1"})
+    def test_client_ip_ignores_spoof_from_untrusted_remote_addr(self):
+        from . import ratelimit
+
+        req = self._make_request(
+            remote_addr="198.51.100.99",
+            xff="1.2.3.4",
+            real_ip="5.6.7.8",
+        )
+        self.assertEqual(ratelimit.client_ip(req), "198.51.100.99")
+
+    @override_settings(TRUSTED_PROXY_IPS={"127.0.0.1"})
+    def test_client_ip_single_hop_nginx_anti_spoofing(self):
+        from . import ratelimit
+
+        # Penyerang menyisipkan 1.2.3.4 di sisi kiri; Nginx menambahkan IP asli di sisi kanan.
+        req = self._make_request(
+            remote_addr="127.0.0.1",
+            xff="1.2.3.4, 203.0.113.77",
+        )
+        self.assertEqual(ratelimit.client_ip(req), "203.0.113.77")
+
+        # Fallback X-Real-IP jika XFF tidak ada.
+        req_real = self._make_request(
+            remote_addr="127.0.0.1",
+            real_ip="203.0.113.88",
+        )
+        self.assertEqual(ratelimit.client_ip(req_real), "203.0.113.88")
+
+    @override_settings(TRUSTED_PROXY_IPS={"127.0.0.1", "10.10.0.5"})
+    def test_client_ip_two_hop_load_balancer_to_nginx(self):
+        from . import ratelimit
+
+        # Alur: Client (203.0.113.42) -> VM LB (10.10.0.5) -> VM Web Nginx (127.0.0.1) -> Django
+        req = self._make_request(
+            remote_addr="127.0.0.1",
+            xff="9.9.9.9, 203.0.113.42, 10.10.0.5",
+        )
+        self.assertEqual(ratelimit.client_ip(req), "203.0.113.42")
+
+    @override_settings(TRUSTED_PROXY_IPS={"127.0.0.1"})
+    def test_client_ip_rejects_malformed_header_values(self):
+        from . import ratelimit
+
+        req = self._make_request(
+            remote_addr="127.0.0.1",
+            xff="not-an-ip; DROP TABLE",
+            real_ip="invalid_ip_value",
+        )
+        self.assertEqual(ratelimit.client_ip(req), "127.0.0.1")
+
+    def test_minimal_error_templates_hide_internal_info_and_external_fonts(self):
+        from django.template.loader import render_to_string
+
+        for tpl in ("400.html", "403.html", "404.html", "500.html", "accounts/403.html"):
+            rendered = render_to_string(tpl).lower()
+            self.assertNotIn("dashboard", rendered, f"{tpl} tidak boleh menyebut dashboard")
+            self.assertNotIn("admin", rendered, f"{tpl} tidak boleh menyebut admin")
+            self.assertNotIn("kasir", rendered, f"{tpl} tidak boleh menyebut kasir")
+            self.assertNotIn("fonts.googleapis.com", rendered)
+            self.assertNotIn("fonts.gstatic.com", rendered)
+
+    def test_no_external_google_fonts_and_local_urbanist_assets_exist(self):
+        from pathlib import Path
+        from django.conf import settings as dj_settings
+
+        templates_root = Path(dj_settings.BASE_DIR) / "templates"
+        for html_file in templates_root.rglob("*.html"):
+            content = html_file.read_text(encoding="utf-8")
+            self.assertNotIn("fonts.googleapis.com", content, f"Masih ada Google Fonts di {html_file}")
+            self.assertNotIn("fonts.gstatic.com", content, f"Masih ada fonts.gstatic.com di {html_file}")
+
+        fonts_css = Path(dj_settings.BASE_DIR) / "static" / "css" / "fonts.css"
+        latin_woff2 = Path(dj_settings.BASE_DIR) / "static" / "assets" / "fonts" / "urbanist-latin.woff2"
+        latin_ext_woff2 = Path(dj_settings.BASE_DIR) / "static" / "assets" / "fonts" / "urbanist-latin-ext.woff2"
+        self.assertTrue(fonts_css.is_file())
+        self.assertTrue(latin_woff2.is_file())
+        self.assertTrue(latin_ext_woff2.is_file())
+        self.assertEqual(latin_woff2.read_bytes()[:4], b"wOF2")
+        self.assertEqual(latin_ext_woff2.read_bytes()[:4], b"wOF2")
+
+    def test_admin_security_template_does_not_hardcode_loopback_input(self):
+        from pathlib import Path
+        from django.conf import settings as dj_settings
+
+        sec_tpl = (
+            Path(dj_settings.BASE_DIR)
+            / "templates"
+            / "accounts"
+            / "admin"
+            / "security.html"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn('value="127.0.0.1"', sec_tpl)
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("accounts.honeypot") is not None,
+    "Modul accounts.honeypot tidak tersedia (di-ignore dari repo).",
+)
+class HoneypotTrapTests(TestCase):
+    """Pengujian HTTP Honey-Paths (/phpmyadmin/, /wp-login.php, /backup.sql)."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_phpmyadmin_get_and_post_logs_event_without_password(self):
+        with self.assertLogs("trailgear.honeypot", level="INFO") as cm:
+            resp_get = self.client.get("/phpmyadmin/")
+            self.assertEqual(resp_get.status_code, 200)
+            self.assertContains(resp_get, "php")
+            self.assertEqual(resp_get["X-Robots-Tag"], "noindex, nofollow")
+
+            resp_post = self.client.post(
+                "/phpmyadmin/",
+                {"pma_username": "root_hacker", "pma_password": "RahasiaScanner999!"},
+            )
+            self.assertEqual(resp_post.status_code, 401)
+            self.assertContains(resp_post, "Access denied", status_code=401)
+
+        self.assertEqual(len(cm.output), 2)
+        joined = " | ".join(cm.output)
+        self.assertIn("[HONEYPOT]", joined)
+        self.assertIn("attempted_user='root_hacker'", joined)
+        self.assertNotIn("RahasiaScanner999!", joined)
+        self.assertEqual(SecurityEvent.objects.count(), 0)
+
+    def test_wp_login_and_probe_traps_logged(self):
+        with self.assertLogs("trailgear.honeypot", level="INFO") as cm:
+            resp_wp = self.client.post(
+                "/wp-login.php",
+                {"log": "wp_admin_bot", "pwd": "SecretBotPass123!"},
+            )
+            self.assertEqual(resp_wp.status_code, 401)
+            self.assertContains(resp_wp, "Remember Me", status_code=401)
+            self.assertContains(resp_wp, "wp_admin_bot", status_code=401)
+            resp_lost = self.client.get("/wp-login.php?action=lostpassword")
+            self.assertEqual(resp_lost.status_code, 200)
+            self.assertContains(resp_lost, "Get New Password")
+            resp_sql = self.client.get("/backup.sql")
+            self.assertEqual(resp_sql.status_code, 403)
+            resp_xml = self.client.get("/xmlrpc.php")
+            self.assertEqual(resp_xml.status_code, 405)
+
+        self.assertEqual(len(cm.output), 4)
+        joined = " | ".join(cm.output)
+        self.assertIn("trap=wp-login", joined)
+        self.assertIn("attempted_user='wp_admin_bot'", joined)
+        self.assertIn("trap=sql-backup", joined)
+        self.assertIn("trap=xmlrpc", joined)
+        self.assertNotIn("SecretBotPass123!", joined)
+        self.assertEqual(SecurityEvent.objects.count(), 0)
+
+    def test_honeypot_anti_flood_returns_429_after_quota_and_never_sleeps(self):
+        from unittest.mock import patch
+        from django.http import HttpRequest
+        from accounts import honeypot as hp
+
+        self.assertFalse(hasattr(hp, "time"))
+        with self.assertLogs("trailgear.honeypot", level="INFO") as cm:
+            with patch("time.sleep", side_effect=AssertionError("WSGI worker must not sleep")):
+                for _ in range(8):
+                    r = self.client.get("/pma/")
+                    self.assertEqual(r.status_code, 200)
+                with patch.object(
+                    HttpRequest,
+                    "_load_post_and_files",
+                    side_effect=AssertionError("POST body must not be parsed when quota exceeded"),
+                ):
+                    r9 = self.client.post("/phpmyadmin/", {"pma_username": "flood"})
+                    self.assertEqual(r9.status_code, 429)
+        self.assertEqual(len(cm.output), 8)
+        self.assertEqual(SecurityEvent.objects.count(), 0)
+
+    def test_canary_lures_and_agent_tagging_json(self):
+        import base64
+        import json as _json
+        from accounts import honeypot as hp
+
+        alg_none_header = (
+            base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}')
+            .decode("ascii")
+            .rstrip("=")
+        )
+        alg_none_payload = (
+            base64.urlsafe_b64encode(b'{"sub":"artex"}')
+            .decode("ascii")
+            .rstrip("=")
+        )
+        fake_jwt = f"{alg_none_header}.{alg_none_payload}."
+
+        with self.assertLogs("trailgear.honeypot", level="INFO") as cm:
+            r_robots = self.client.get("/robots.txt")
+            self.assertEqual(r_robots.status_code, 200)
+            self.assertContains(r_robots, "/internal_api_docs.md")
+
+            r_docs = self.client.get("/internal_api_docs.md")
+            self.assertEqual(r_docs.status_code, 200)
+            self.assertContains(r_docs, hp.CANARY_TOKEN)
+
+            r_unauth = self.client.get("/api/v1/internal/orders")
+            self.assertEqual(r_unauth.status_code, 401)
+
+            r_canary = self.client.get(
+                "/api/v1/internal/orders",
+                HTTP_X_TRAILGEAR_INTERNAL_KEY=hp.CANARY_TOKEN,
+            )
+            self.assertEqual(r_canary.status_code, 200)
+            self.assertEqual(r_canary.json()["count"], 0)
+
+            r_jwt = self.client.get(
+                "/api/v1/internal/export",
+                HTTP_AUTHORIZATION=f"Bearer {fake_jwt}",
+                HTTP_USER_AGENT="ARTEX/1.0",
+            )
+            self.assertEqual(r_jwt.status_code, 401)
+
+        joined = " | ".join(cm.output)
+        self.assertIn("event=robots", joined)
+        self.assertIn("event=lure_docs", joined)
+        self.assertIn("event=internal_api_probe", joined)
+        self.assertIn("event=canary_reuse", joined)
+        self.assertIn("severity=critical", joined)
+        parsed_last = _json.loads(cm.output[-1].split("json=", 1)[1])
+        self.assertIn("jwt_alg_none", parsed_last["tags"])
+        self.assertIn("artex_user_agent", parsed_last["tags"])
+        self.assertEqual(SecurityEvent.objects.count(), 0)
+
+
+class Argon2AndAccountPiiEncryptionTests(BaseAuthTest):
+    """Verifikasi enkripsi phone/address User, backfill 0014, blind index admin, & Argon2id."""
+
+    def test_user_phone_and_address_encrypted_in_raw_sql(self):
+        from django.db import connection
+
+        user = self.make_user(
+            username="pii_user",
+            email="pii_user@example.com",
+            phone_number="+62812-3456-7890",
+            address="Jl. Merbabu No. 42, Sleman",
+        )
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT phone_number, address, phone_hash, phone_last4 FROM accounts_user WHERE id = %s",
+                [user.pk],
+            )
+            raw_phone, raw_addr, phone_hash, phone_last4 = cursor.fetchone()
+
+        self.assertTrue(raw_phone.startswith("enc:v2:"))
+        self.assertNotIn("0812", raw_phone)
+        self.assertNotIn("7890", raw_phone)
+        self.assertTrue(raw_addr.startswith("enc:v2:"))
+        self.assertNotIn("Merbabu", raw_addr)
+        self.assertEqual(len(phone_hash), 64)
+        self.assertEqual(phone_last4, "7890")
+
+        user.refresh_from_db()
+        self.assertEqual(user.phone_number, "+62812-3456-7890")
+        self.assertEqual(user.address, "Jl. Merbabu No. 42, Sleman")
+
+    def test_user_backfill_migration_idempotent_on_legacy_plaintext(self):
+        import importlib
+        from django.apps import apps
+        from django.db import connection
+
+        user = self.make_user(
+            username="legacy_pii_u",
+            email="legacy_pii_u@example.com",
+            phone_number="081200001234",
+            address="Jl. Lawu No. 9",
+        )
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE accounts_user SET phone_number = %s, address = %s, phone_hash = '', phone_last4 = '' WHERE id = %s",
+                ["+6281355554444", "Jl. Lawu Lama No. 1", user.pk],
+            )
+
+        mod_user = importlib.import_module("accounts.migrations.0014_backfill_encrypted_user_pii")
+        with override_settings(ALLOW_LEGACY_PLAINTEXT_PII=True):
+            mod_user.backfill_user_pii(apps, None)
+            mod_user.backfill_user_pii(apps, None)
+
+        user.refresh_from_db()
+        self.assertEqual(user.phone_number, "+6281355554444")
+        self.assertEqual(user.address, "Jl. Lawu Lama No. 1")
+        self.assertEqual(user.phone_last4, "4444")
+        self.assertEqual(len(user.phone_hash), 64)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT phone_number, address FROM accounts_user WHERE id = %s",
+                [user.pk],
+            )
+            rp, ra = cursor.fetchone()
+        self.assertTrue(rp.startswith("enc:v2:"))
+        self.assertTrue(ra.startswith("enc:v2:"))
+
+    def test_legacy_pbkdf2_user_auto_rehashed_to_argon2_on_login(self):
+        from django.contrib.auth.hashers import make_password
+
+        legacy = User.objects.create(
+            username="legacy_pbkdf2",
+            email="legacy_pbkdf2@example.com",
+            password=make_password(GOOD_PASSWORD, hasher="pbkdf2_sha256"),
+        )
+        self.assertTrue(legacy.password.startswith("pbkdf2_sha256$"))
+
+        resp = self.client.post(
+            reverse("accounts:login"),
+            {"username": "legacy_pbkdf2", "password": GOOD_PASSWORD},
+        )
+        self.assertEqual(resp.status_code, 302)
+        legacy.refresh_from_db()
+        self.assertTrue(legacy.password.startswith("argon2$"))
+        self.assertTrue(legacy.check_password(GOOD_PASSWORD))
+
+    def test_admin_rentals_and_payments_search_by_phone_and_last4(self):
+        from datetime import date, timedelta
+        from django.contrib.admin.sites import AdminSite
+        from django.test import RequestFactory
+        from accounts.admin import UserAdmin
+        from accounts.roles import ROLE_ADMIN, ROLE_CUSTOMER, assign_role
+        from rentals.models import RentalOrder
+
+        admin = self.make_user(username="adm_pii", email="adm_pii@example.com", is_staff=True)
+        assign_role(admin, ROLE_ADMIN)
+        cust = self.make_user(username="cust_pii", email="cust_pii@example.com")
+        assign_role(cust, ROLE_CUSTOMER)
+        today = date.today()
+        order = RentalOrder.objects.create(
+            user=cust,
+            full_name="Dewi Lestari",
+            phone_number="085711223344",
+            id_card_number="3301999988887766",
+            pickup_plan_date=today + timedelta(days=1),
+            return_plan_date=today + timedelta(days=3),
+            status=RentalOrder.Status.MENUNGGU_PEMBAYARAN,
+            total_rental_fee=50000,
+            grand_total=50000,
+        )
+
+        self.client.force_login(admin)
+        for q in ("085711223344", "3344", "+6285711223344"):
+            res_r = self.client.get(reverse("accounts:admin_rentals"), {"q": q})
+            self.assertContains(res_r, order.order_code)
+            res_p = self.client.get(reverse("accounts:admin_payments"), {"q": q})
+            self.assertContains(res_p, order.order_code)
+
+        u = self.make_user(
+            username="find_admin_u",
+            email="find_admin_u@example.com",
+            phone_number="089988776655",
+        )
+        ua = UserAdmin(User, AdminSite())
+        req = RequestFactory().get("/admin/accounts/user/")
+        req.user = admin
+        qs, _ = ua.get_search_results(req, User.objects.all(), "089988776655")
+        self.assertIn(u, qs)
+
+
+class P0SecurityHardeningTests(BaseAuthTest):
+    """Regresi negatif P0 untuk AUD-C01, AUD-C02, dan AUD-H01 (migrasi 0015)."""
+
+    def setUp(self):
+        super().setUp()
+        from accounts.roles import ROLE_ADMIN, ROLE_CASHIER, ROLE_CUSTOMER, assign_role
+
+        self.superuser = User.objects.create_superuser(
+            username="root_su",
+            email="root_su@example.com",
+            password=GOOD_PASSWORD,
+            failed_login_attempts=4,
+        )
+        self.superuser2 = User.objects.create_superuser(
+            username="root_su2",
+            email="root_su2@example.com",
+            password=GOOD_PASSWORD,
+        )
+        self.admin = self.make_user(username="adm_p0", is_staff=True)
+        assign_role(self.admin, ROLE_ADMIN)
+        self.cashier = self.make_user(username="kasir_p0")
+        assign_role(self.cashier, ROLE_CASHIER)
+        self.customer = self.make_user(username="cust_p0")
+        assign_role(self.customer, ROLE_CUSTOMER)
+
+    def test_aud_c01_non_superuser_admin_cannot_manage_toggle_or_unlock_superuser(self):
+        from accounts.roles import primary_role
+
+        self.client.force_login(self.admin)
+        manage_url = reverse("accounts:admin_user_manage", args=[self.superuser.pk])
+        toggle_url = reverse("accounts:admin_user_toggle", args=[self.superuser.pk])
+        unlock_url = reverse("accounts:admin_reset_ratelimit")
+
+        r_get = self.client.get(manage_url)
+        r_rst = self.client.post(
+            manage_url,
+            {
+                "action": "reset_password",
+                "new_password": "Hacked!Password999",
+                "new_password_confirmation": "Hacked!Password999",
+            },
+        )
+        r_role = self.client.post(
+            manage_url,
+            {
+                "action": "profile_role",
+                "email": "pwned@example.com",
+                "role": "Customer",
+                "is_active": "0",
+            },
+        )
+        r_unl = self.client.post(manage_url, {"action": "unlock"})
+        r_tog = self.client.post(toggle_url)
+        r_rl_unl = self.client.post(unlock_url, {"unlock_user_id": str(self.superuser.pk)})
+
+        for resp in (r_get, r_rst, r_role, r_unl, r_tog, r_rl_unl):
+            self.assertEqual(resp.status_code, 403)
+
+        self.superuser.refresh_from_db()
+        self.assertTrue(self.superuser.check_password(GOOD_PASSWORD))
+        self.assertTrue(self.superuser.is_superuser)
+        self.assertTrue(self.superuser.is_active)
+        self.assertEqual(self.superuser.email, "root_su@example.com")
+        self.assertEqual(self.superuser.failed_login_attempts, 4)
+        self.assertEqual(
+            SecurityEvent.objects.filter(
+                user=self.admin,
+                event_type=SecurityEvent.ACCESS_DENIED,
+                status=SecurityEvent.STATUS_BLOCKED,
+                description__contains=f"target_superuser={self.superuser.pk}",
+            ).count(),
+            6,
+        )
+
+        # Self-reset password di admin_user_manage ditolak (harus pakai halaman profil)
+        self_manage = reverse("accounts:admin_user_manage", args=[self.admin.pk])
+        self.client.post(
+            self_manage,
+            {
+                "action": "reset_password",
+                "new_password": "SelfReset!Bypass99",
+                "new_password_confirmation": "SelfReset!Bypass99",
+            },
+        )
+        self.admin.refresh_from_db()
+        self.assertTrue(self.admin.check_password(GOOD_PASSWORD))
+
+        # UI users & staff menyembunyikan tombol Kelola/Nonaktifkan untuk superuser
+        res_users = self.client.get(reverse("accounts:admin_users"))
+        self.assertContains(res_users, "Terlindung (Superuser)")
+        self.assertNotContains(res_users, manage_url)
+        self.assertNotContains(res_users, toggle_url)
+
+        # Superuser tetap dapat mengelola superuser lain & Admin tetap dapat mengelola Customer
+        self.assertEqual(
+            self.client.get(reverse("accounts:admin_user_manage", args=[self.customer.pk])).status_code,
+            200,
+        )
+        self.client.force_login(self.superuser2)
+        self.assertEqual(self.client.get(manage_url).status_code, 200)
+        self.assertEqual(primary_role(self.customer), "Customer")
+
+    def test_aud_c02_django_admin_escalation_delete_and_audit_delete_blocked(self):
+        from django.contrib.admin.sites import AdminSite
+        from django.contrib.auth.models import Group
+        from django.test import RequestFactory
+        from accounts.admin import SecurityEventAdmin, UserAdmin
+        from accounts.roles import ADMIN_ALLOWED_PERMISSIONS, ROLE_ADMIN, ensure_roles
+
+        ensure_roles()
+        self.client.force_login(self.admin)
+
+        # Self-escalation lewat POST /admin/accounts/user/<own_id>/change/ gagal
+        own_change = f"/admin/accounts/user/{self.admin.pk}/change/"
+        res_self = self.client.post(
+            own_change,
+            {
+                "username": self.admin.username,
+                "email": self.admin.email,
+                "first_name": "Updated",
+                "last_name": "Admin",
+                "is_active": "on",
+                "is_superuser": "on",
+                "is_staff": "on",
+                "date_joined_0": self.admin.date_joined.strftime("%Y-%m-%d"),
+                "date_joined_1": self.admin.date_joined.strftime("%H:%M:%S"),
+            },
+        )
+        self.assertIn(res_self.status_code, (200, 302))
+        self.admin.refresh_from_db()
+        self.assertFalse(self.admin.is_superuser)
+
+        # Server-side guard langsung pada save_model & get_readonly_fields
+        ua = UserAdmin(User, AdminSite())
+        req_adm = RequestFactory().post("/admin/accounts/user/")
+        req_adm.user = self.admin
+        ro = ua.get_readonly_fields(req_adm, self.customer)
+        for priv_field in ("is_superuser", "is_staff", "groups", "user_permissions"):
+            self.assertIn(priv_field, ro)
+
+        tampered = User.objects.get(pk=self.customer.pk)
+        tampered.is_superuser = True
+        tampered.is_staff = True
+        ua.save_model(req_adm, tampered, None, True)
+        self.customer.refresh_from_db()
+        self.assertFalse(self.customer.is_superuser)
+        self.assertFalse(self.customer.is_staff)
+
+        # Akses change / password / delete terhadap superuser dan delete customer ditolak (403)
+        for url in (
+            f"/admin/accounts/user/{self.superuser.pk}/change/",
+            f"/admin/accounts/user/{self.superuser.pk}/password/",
+            f"/admin/accounts/user/{self.superuser.pk}/delete/",
+            f"/admin/accounts/user/{self.customer.pk}/delete/",
+        ):
+            self.assertEqual(self.client.get(url).status_code, 403, f"Harus 403: GET {url}")
+            self.assertEqual(self.client.post(url, {}).status_code, 403, f"Harus 403: POST {url}")
+
+        self.assertNotIn("delete_selected", ua.get_actions(req_adm))
+
+        # SecurityEventAdmin selalu menolak delete bahkan untuk Superuser
+        sa = SecurityEventAdmin(SecurityEvent, AdminSite())
+        req_su = RequestFactory().post("/admin/accounts/securityevent/")
+        req_su.user = self.superuser
+        self.assertFalse(sa.has_delete_permission(req_su))
+        self.assertFalse(sa.has_add_permission(req_su))
+        self.assertFalse(sa.has_change_permission(req_su))
+
+        # Group Admin hanya memegang whitelist least-privilege
+        admin_group = Group.objects.get(name=ROLE_ADMIN)
+        actual_pairs = set(
+            admin_group.permissions.values_list("content_type__app_label", "codename")
+        )
+        self.assertEqual(actual_pairs, set(ADMIN_ALLOWED_PERMISSIONS))
+
+    def test_aud_h01_user_migration_0015_reencrypts_v1_to_v2_and_prunes_admin_perms(self):
+        import base64
+        import importlib
+        import os
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from django.apps import apps
+        from django.contrib.auth.models import Group, Permission
+        from django.db import connection
+        from django.conf import settings as dj_settings
+        from config.crypto import LEGACY_V1_AAD, parse_field_encryption_keys
+        from accounts.roles import ADMIN_ALLOWED_PERMISSIONS, ROLE_ADMIN, ensure_roles
+
+        ensure_roles()
+        admin_group = Group.objects.get(name=ROLE_ADMIN)
+        dangerous = Permission.objects.filter(
+            codename__in=["delete_securityevent", "change_permission", "delete_user"]
+        )
+        admin_group.permissions.add(*dangerous)
+
+        entries = parse_field_encryption_keys(
+            dj_settings.FIELD_ENCRYPTION_KEYS,
+            debug=dj_settings.DEBUG,
+            secret_key=dj_settings.SECRET_KEY,
+        )
+        kid, key_bytes = entries[0]
+        cipher = AESGCM(key_bytes)
+
+        def make_v1(text):
+            nonce = os.urandom(12)
+            ct = cipher.encrypt(nonce, text.encode("utf-8"), LEGACY_V1_AAD)
+            return f"enc:v1:{kid}:" + base64.urlsafe_b64encode(nonce + ct).decode("ascii")
+
+        v1_phone = make_v1("+6281277776666")
+        v1_addr = make_v1("Jl. Merapi Lama No. 7")
+        with connection.cursor() as cur:
+            cur.execute(
+                "UPDATE accounts_user SET phone_number = %s, address = %s WHERE id = %s",
+                [v1_phone, v1_addr, self.customer.pk],
+            )
+
+        # Kompatibilitas baca v1 tetap berjalan
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.phone_number, "+6281277776666")
+        self.assertEqual(self.customer.address, "Jl. Merapi Lama No. 7")
+
+        mod_0015 = importlib.import_module("accounts.migrations.0015_reencrypt_user_pii_v2_and_sync_roles")
+        mod_0015.reencrypt_user_pii_and_sync_roles(apps, None)
+        mod_0015.reencrypt_user_pii_and_sync_roles(apps, None)
+
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.phone_number, "+6281277776666")
+        self.assertEqual(self.customer.address, "Jl. Merapi Lama No. 7")
+
+        with connection.cursor() as cur:
+            cur.execute(
+                "SELECT phone_number, address FROM accounts_user WHERE id = %s",
+                [self.customer.pk],
+            )
+            rp, ra = cur.fetchone()
+        self.assertTrue(rp.startswith("enc:v2:"))
+        self.assertTrue(ra.startswith("enc:v2:"))
+
+        admin_group.refresh_from_db()
+        actual_pairs = set(
+            admin_group.permissions.values_list("content_type__app_label", "codename")
+        )
+        self.assertEqual(actual_pairs, set(ADMIN_ALLOWED_PERMISSIONS))
+
+
+class P1AuthRateLimitTests(BaseAuthTest):
+    """Regresi P1 AUD-H03: isolasi counter IP vs identitas & rate limit per-user."""
+
+    def test_aud_h03_attacker_valid_login_cannot_reset_shared_ip_counter(self):
+        victim1 = self.make_user(username="rl_victim1", email="rl_victim1@example.com")
+        victim2 = self.make_user(username="rl_victim2", email="rl_victim2@example.com")
+        attacker = self.make_user(username="rl_attacker", email="rl_attacker@example.com")
+
+        for _ in range(4):
+            r = self.client.post(
+                reverse("accounts:login"),
+                {"username": victim1.username, "password": "Wrong!Pass1"},
+            )
+            self.assertEqual(r.status_code, 200)
+
+        # Attacker logs into own valid account from same IP and logs out (must NOT reset shared IP counter)
+        ok = self.client.post(
+            reverse("accounts:login"),
+            {"username": attacker.username, "password": GOOD_PASSWORD},
+        )
+        self.assertEqual(ok.status_code, 302)
+        self.client.post(reverse("accounts:logout"))
+
+        # 5th total failure from same IP (different target) reaches IP limit -> 6th MUST be 429
+        r5 = self.client.post(
+            reverse("accounts:login"),
+            {"username": victim2.username, "password": "Wrong!Pass2"},
+        )
+        r6 = self.client.post(
+            reverse("accounts:login"),
+            {"username": victim2.username, "password": "Wrong!Pass3"},
+        )
+        self.assertEqual(r5.status_code, 200)
+        self.assertEqual(r6.status_code, 429)
+
+    def test_aud_h03_per_user_rate_limit_blocks_distributed_ip_spraying(self):
+        victim = self.make_user(username="spray_victim", email="spray_victim@example.com")
+        limit = settings.RATE_LIMIT_LOGIN_USER_ATTEMPTS
+        with override_settings(ACCOUNT_LOCKOUT_THRESHOLD=99):
+            for idx in range(limit):
+                res = self.client.post(
+                    reverse("accounts:login"),
+                    {"username": victim.username, "password": "Wrong!Pass1"},
+                    REMOTE_ADDR=f"203.0.113.{idx + 1}",
+                )
+                self.assertEqual(res.status_code, 200)
+            blocked = self.client.post(
+                reverse("accounts:login"),
+                {"username": victim.username, "password": "Wrong!Pass1"},
+                REMOTE_ADDR="203.0.113.200",
+            )
+            self.assertEqual(blocked.status_code, 429)
+
+
+class P1LockoutAndArgonDosTests(BaseAuthTest):
+    """Regresi P1 AUD-H04 (post-expiry lockout DoS) & AUD-H05 (128-char cap & single backend)."""
+
+    def test_aud_h04_expired_lockout_resets_counter_instead_of_relocking_on_single_fail(self):
+        user = self.make_user(username="exp_lock", email="exp_lock@example.com")
+        user.failed_login_attempts = settings.ACCOUNT_LOCKOUT_THRESHOLD
+        user.locked_until = timezone.now() - timedelta(minutes=1)
+        user.save(update_fields=["failed_login_attempts", "locked_until"])
+
+        res = self.client.post(
+            reverse("accounts:login"),
+            {"username": user.username, "password": "Wrong!Pass1"},
+        )
+        self.assertEqual(res.status_code, 200)
+        user.refresh_from_db()
+        self.assertEqual(user.failed_login_attempts, 1)
+        self.assertFalse(user.is_locked)
+        self.assertIsNone(user.locked_until)
+
+    def test_aud_h04_empty_password_does_not_increment_lockout_but_bumps_ip_ratelimit(self):
+        user = self.make_user(username="empty_pw_u", email="empty_pw@example.com")
+        for _ in range(settings.RATE_LIMIT_LOGIN_ATTEMPTS):
+            res = self.client.post(
+                reverse("accounts:login"),
+                {"username": user.username, "password": ""},
+            )
+            self.assertEqual(res.status_code, 200)
+        user.refresh_from_db()
+        self.assertEqual(user.failed_login_attempts, 0)
+        self.assertFalse(user.is_locked)
+        throttled = self.client.post(
+            reverse("accounts:login"),
+            {"username": user.username, "password": ""},
+        )
+        self.assertEqual(throttled.status_code, 429)
+
+    def test_aud_h05_overlong_password_rejected_before_argon2_and_single_backend_only(self):
+        from unittest.mock import patch
+
+        self.assertEqual(
+            settings.AUTHENTICATION_BACKENDS,
+            ["accounts.backends.EmailOrUsernameBackend"],
+        )
+        user = self.make_user(username="bigpw_u", email="bigpw@example.com")
+        huge_pw = "A" * 10000
+        with patch.object(
+            User, "check_password", side_effect=AssertionError("Argon2 must not run")
+        ) as mock_chk:
+            res = self.client.post(
+                reverse("accounts:login"),
+                {"username": user.username, "password": huge_pw},
+            )
+            self.assertEqual(res.status_code, 200)
+            mock_chk.assert_not_called()
+        user.refresh_from_db()
+        self.assertEqual(user.failed_login_attempts, 0)
+
+
+class P1UnifiedAdminLoginTests(BaseAuthTest):
+    """Regresi P1 AUD-H07: /admin/login/ lewat /login/ terkeras & backend tolak akun terkunci."""
+
+    def test_aud_h07_locked_staff_cannot_authenticate_directly_or_via_admin_login(self):
+        from django.contrib.auth import authenticate
+        from accounts.roles import ROLE_ADMIN, assign_role
+
+        staff = self.make_user(
+            username="locked_adm", email="locked_adm@example.com", is_staff=True
+        )
+        assign_role(staff, ROLE_ADMIN)
+        staff.locked_until = timezone.now() + timedelta(minutes=15)
+        staff.save(update_fields=["locked_until"])
+
+        self.assertIsNone(authenticate(username=staff.username, password=GOOD_PASSWORD))
+
+        res_get = self.client.get("/admin/login/?next=/admin/")
+        self.assertEqual(res_get.status_code, 302)
+        self.assertTrue(res_get.url.startswith("/login/?next="))
+
+        res_post = self.client.post(
+            "/admin/login/",
+            {"username": staff.username, "password": GOOD_PASSWORD},
+        )
+        self.assertEqual(res_post.status_code, 302)
+        self.assertTrue(res_post.url.startswith("/login/"))
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_aud_h07_authenticated_non_staff_hitting_admin_login_gets_403_no_redirect_loop(self):
+        from accounts.roles import ROLE_CUSTOMER, assign_role
+
+        cust = self.make_user(username="nonstaff_adm", email="nonstaff_adm@example.com")
+        assign_role(cust, ROLE_CUSTOMER)
+        self.client.force_login(cust)
+
+        res = self.client.get("/admin/login/?next=/admin/")
+        self.assertEqual(res.status_code, 403)
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=cust,
+                event_type=SecurityEvent.ACCESS_DENIED,
+                status=SecurityEvent.STATUS_BLOCKED,
+                description__contains="admin_login_denied",
+            ).exists()
+        )
+
+    def test_review_login_view_sensitive_variables_and_admin_login_redirect_edge_cases(self):
+        import sys
+        from unittest.mock import patch
+        from urllib.parse import parse_qs, urlsplit
+        from django.views.debug import SafeExceptionReporterFilter
+        from accounts.roles import ROLE_ADMIN, assign_role
+        from accounts.views import login_view
+
+        # login_view wajib menyembunyikan variabel lokal `password` saat terjadi exception
+        user = self.make_user(username="sens_u", email="sens_u@example.com")
+        secret_pw = "SuperSecret!Pass2026"
+        tb = None
+        with patch("accounts.views.authenticate", side_effect=RuntimeError("boom")):
+            try:
+                self.client.post(
+                    reverse("accounts:login"),
+                    {"username": user.username, "password": secret_pw},
+                )
+            except RuntimeError:
+                tb = sys.exc_info()[2]
+        self.assertIsNotNone(tb)
+        # Temukan frame milik login_view dan pastikan password terscrub oleh SafeExceptionReporterFilter
+        filt = SafeExceptionReporterFilter()
+        login_frame = None
+        cur = tb
+        while cur is not None:
+            if cur.tb_frame.f_code.co_name == "login_view":
+                login_frame = cur.tb_frame
+                break
+            cur = cur.tb_next
+        self.assertIsNotNone(login_frame)
+        scrubbed = dict(filt.get_traceback_frame_variables(None, login_frame))
+        self.assertEqual(scrubbed.get("password"), SafeExceptionReporterFilter.cleansed_substitute)
+        self.assertEqual(getattr(login_view.__wrapped__, "sensitive_variables", None), ("password",))
+
+        # Multi-param ?next= harus ter-encode penuh (tidak memotong &q=budi)
+        deep_next = "/admin/accounts/user/?is_active__exact=1&q=budi"
+        res_anon = self.client.get("/admin/login/", {"next": deep_next})
+        self.assertEqual(res_anon.status_code, 302)
+        parsed = urlsplit(res_anon.url)
+        self.assertEqual(parsed.path, "/login/")
+        self.assertEqual(parse_qs(parsed.query).get("next"), [deep_next])
+
+        # Staff yang sudah login mengunjungi /admin/login/?next=/admin/login/ tidak boleh loop
+        staff = self.make_user(username="staff_noloop", email="staff_noloop@example.com", is_staff=True)
+        assign_role(staff, ROLE_ADMIN)
+        self.client.force_login(staff)
+        res_loop = self.client.get("/admin/login/?next=/admin/login/")
+        self.assertEqual(res_loop.status_code, 302)
+        self.assertEqual(res_loop.url, "/admin/")
+
+        # Superuser tanpa is_staff=True wajib ditolak 403 agar tidak bounce antara /admin/ dan /admin/login/
+        su_nonstaff = self.make_user(
+            username="su_nostaff",
+            email="su_nostaff@example.com",
+            is_staff=False,
+            is_superuser=True,
+        )
+        self.client.force_login(su_nonstaff)
+        res_su = self.client.get("/admin/login/?next=/admin/")
+        self.assertEqual(res_su.status_code, 403)
+
+    def test_review_admin_product_edit_preserves_db_stock_under_lock_even_without_disabled_fields(self):
+        from unittest.mock import patch
+        from accounts.roles import ROLE_ADMIN, assign_role
+        from catalog.forms import ProductForm
+        from catalog.models import Category, Product
+
+        admin_u = self.make_user(username="adm_lockstock", email="adm_lockstock@example.com", is_staff=True)
+        assign_role(admin_u, ROLE_ADMIN)
+        cat = Category.objects.create(name="Tenda Review", slug="tenda-review")
+        prod = Product.objects.create(
+            category=cat,
+            name="Tenda Lock",
+            slug="tenda-lock",
+            price_per_day=30000,
+            total_stock=5,
+            available_stock=4,
+        )
+
+        orig_init = ProductForm.__init__
+
+        def unlocked_init(form_self, *args, **kwargs):
+            orig_init(form_self, *args, **kwargs)
+            form_self.fields["total_stock"].disabled = False
+            form_self.fields["available_stock"].disabled = False
+
+        self.client.force_login(admin_u)
+        with patch.object(ProductForm, "__init__", unlocked_init):
+            res = self.client.post(
+                reverse("accounts:admin_product_edit", args=[prod.pk]),
+                {
+                    "category": cat.pk,
+                    "name": "Tenda Lock Updated",
+                    "slug": prod.slug,
+                    "price_per_day": 35000,
+                    "price_type": "FLAT",
+                    "total_stock": 999,
+                    "available_stock": 888,
+                    "condition": "SANGAT_BAIK",
+                    "is_active": "on",
+                },
+            )
+        self.assertEqual(res.status_code, 302)
+        prod.refresh_from_db()
+        self.assertEqual(prod.name, "Tenda Lock Updated")
+        self.assertEqual(prod.total_stock, 5)
+        self.assertEqual(prod.available_stock, 4)
+
+
+class P1PreMergeLowFixesTests(BaseAuthTest):
+    """Regresi pre-merge LOW-01, LOW-02, LOW-03."""
+
+    def test_low_01_overlong_login_identifier_skips_user_db_lookup_and_bumps_ip_ratelimit(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from accounts import ratelimit
+
+        long_ident = "a" * 300
+        with CaptureQueriesContext(connection) as ctx:
+            res = self.client.post(
+                reverse("accounts:login"),
+                {"username": long_ident, "password": GOOD_PASSWORD},
+            )
+        self.assertEqual(res.status_code, 200)
+        user_selects = [
+            q["sql"]
+            for q in ctx.captured_queries
+            if "accounts_user" in q["sql"] and q["sql"].lstrip().upper().startswith("SELECT")
+        ]
+        self.assertEqual(user_selects, [])
+
+        # Flood identifier panjang tetap naikkan IP RL sampai 429
+        for _ in range(settings.RATE_LIMIT_LOGIN_ATTEMPTS - 1):
+            self.client.post(
+                reverse("accounts:login"),
+                {"username": long_ident, "password": GOOD_PASSWORD},
+            )
+        blocked = self.client.post(
+            reverse("accounts:login"),
+            {"username": long_ident, "password": GOOD_PASSWORD},
+        )
+        self.assertEqual(blocked.status_code, 429)
+
+        # Identifier valid dengan spasi di tepi tetap bisa login setelah .strip()
+        ratelimit.reset_all()
+        user = self.make_user(username="strip_ok", email="strip_ok@example.com")
+        ok = self.client.post(
+            reverse("accounts:login"),
+            {"username": f"  {user.username}  ", "password": GOOD_PASSWORD},
+        )
+        self.assertEqual(ok.status_code, 302)
+
+    def test_low_02_admin_reset_password_clears_per_user_ratelimit_without_clearing_attacker_ip(self):
+        from accounts import ratelimit
+        from accounts.roles import ROLE_ADMIN, ROLE_CUSTOMER, assign_role
+
+        admin_u = self.make_user(username="adm_low02", email="adm_low02@example.com", is_staff=True)
+        assign_role(admin_u, ROLE_ADMIN)
+        victim = self.make_user(username="vic_low02", email="vic_low02@example.com")
+        assign_role(victim, ROLE_CUSTOMER)
+
+        attacker_ip = "203.0.113.55"
+        # Penuhi batas per-user (distribusi IP) & batas IP penyerang
+        for idx in range(settings.RATE_LIMIT_LOGIN_USER_ATTEMPTS):
+            ratelimit.login_bump(f"198.51.100.{idx + 1}", victim.username, user_pk=victim.pk)
+        for _ in range(settings.RATE_LIMIT_LOGIN_ATTEMPTS):
+            ratelimit.login_bump(attacker_ip, "other_target")
+        self.assertTrue(ratelimit.login_blocked("192.0.2.10", victim.username, user_pk=victim.pk))
+        self.assertTrue(ratelimit.login_blocked(attacker_ip, "other_target"))
+
+        self.client.force_login(admin_u)
+        new_pw = "Baru!Aman2027"
+        res = self.client.post(
+            reverse("accounts:admin_user_manage", args=[victim.pk]),
+            {
+                "action": "reset_password",
+                "new_password": new_pw,
+                "new_password_confirmation": new_pw,
+            },
+        )
+        self.assertEqual(res.status_code, 302)
+
+        # Counter per-user bersih sehingga korban bisa login dari IP bersih; IP penyerang tetap diblokir
+        self.assertFalse(ratelimit.login_blocked("192.0.2.10", victim.username, user_pk=victim.pk))
+        self.assertTrue(ratelimit.login_blocked(attacker_ip, "other_target"))
+
+        self.client.logout()
+        login_res = self.client.post(
+            reverse("accounts:login"),
+            {"username": victim.username, "password": new_pw},
+            REMOTE_ADDR="192.0.2.10",
+        )
+        self.assertEqual(login_res.status_code, 302)
+
+    def test_low_03_backend_rejects_empty_password_and_overlong_identifier_without_argon2(self):
+        from unittest.mock import patch
+        from django.contrib.auth import authenticate
+
+        user = self.make_user(username="empty_be_u", email="empty_be@example.com")
+        with patch.object(
+            User, "check_password", side_effect=AssertionError("check_password must not run")
+        ), patch.object(
+            User, "set_password", side_effect=AssertionError("set_password must not run")
+        ):
+            self.assertIsNone(authenticate(username=user.username, password=""))
+            self.assertIsNone(authenticate(username="tidak_ada_user_low03", password=""))
+            self.assertIsNone(authenticate(username="x" * 300, password=GOOD_PASSWORD))
+
+
+class P2LegacyHashUpgradeTests(BaseAuthTest):
+    """Pengujian P2 AUD-M20: rotasi password hash PBKDF2 legacy ke Argon2id."""
+
+    def test_aud_m20_legacy_pbkdf2_migration_expires_password_and_login_upgrades_to_argon2(self):
+        import importlib
+        from datetime import timedelta
+        from django.apps import apps
+        from django.contrib.auth.hashers import PBKDF2PasswordHasher
+        from django.utils import timezone
+
+        legacy_hash = PBKDF2PasswordHasher().encode(GOOD_PASSWORD, salt="p2legacysalt")
+        self.assertTrue(legacy_hash.startswith("pbkdf2_"))
+
+        legacy_u = self.make_user(username="legacy_m20", email="legacy_m20@example.com")
+        User.objects.filter(pk=legacy_u.pk).update(
+            password=legacy_hash,
+            password_changed_at=timezone.now(),
+        )
+        modern_u = self.make_user(username="modern_m20", email="modern_m20@example.com")
+        modern_ts = timezone.now() - timedelta(days=1)
+        User.objects.filter(pk=modern_u.pk).update(password_changed_at=modern_ts)
+
+        mod = importlib.import_module("accounts.migrations.0016_expire_legacy_pbkdf2_passwords")
+        mod.expire_legacy_pbkdf2_passwords(apps, schema_editor=None)
+
+        legacy_u.refresh_from_db()
+        modern_u.refresh_from_db()
+
+        self.assertTrue(legacy_u.is_active)
+        self.assertTrue(legacy_u.password_expired)
+        self.assertFalse(modern_u.password_expired)
+        self.assertEqual(modern_u.password_changed_at, modern_ts)
+
+        # Login pertama memverifikasi PBKDF2 lalu otomatis meng-upgrade hash ke Argon2id
+        login_res = self.client.post(
+            reverse("accounts:login"),
+            {"username": legacy_u.username, "password": GOOD_PASSWORD},
+        )
+        self.assertEqual(login_res.status_code, 302)
+
+        legacy_u.refresh_from_db()
+        self.assertTrue(legacy_u.password.startswith("argon2$"))
+        self.assertTrue(legacy_u.password_expired)
+
+        # Request berikutnya dipaksa rotasi password oleh PasswordExpiryMiddleware
+        home_res = self.client.get(reverse("home"))
+        self.assertEqual(home_res.status_code, 302)
+        self.assertEqual(
+            home_res["Location"],
+            f"{reverse('accounts:password_change')}?expired=1",
+        )
+
+
+class TemplateInlineScriptAuditTests(TestCase):
+    """Regresi Task 2: seluruh template ter-track bebas inline <script> dan atribut on*=."""
+
+    def test_no_tracked_template_contains_inline_script_or_inline_event_handlers(self):
+        import re
+        from pathlib import Path
+        from django.conf import settings
+
+        tpl_root = Path(settings.BASE_DIR) / "templates"
+        inline_scripts = []
+        inline_handlers = []
+
+        for html_file in sorted(tpl_root.rglob("*.html")):
+            if "honeypot" in html_file.parts:
+                continue
+            rel = str(html_file.relative_to(settings.BASE_DIR))
+            text = html_file.read_text(encoding="utf-8")
+
+            for m in re.finditer(r"<script\b([^>]*)>", text, flags=re.I):
+                attrs = m.group(1)
+                if not re.search(r'\bsrc\s*=', attrs, flags=re.I) and not re.search(
+                    r'\btype\s*=\s*["\']application/json["\']', attrs, flags=re.I
+                ):
+                    inline_scripts.append(f"{rel}:{text[:m.start()].count(chr(10)) + 1}")
+
+            for m in re.finditer(r"<[^>]*?\s(on[a-z]+)\s*=", text, flags=re.I):
+                inline_handlers.append(
+                    f"{rel}:{text[:m.start()].count(chr(10)) + 1} ({m.group(1)})"
+                )
+
+        self.assertEqual(inline_scripts, [], f"Inline <script> masih ada: {inline_scripts}")
+        self.assertEqual(inline_handlers, [], f"Inline event handler masih ada: {inline_handlers}")
+
+    def test_ui_common_loaded_before_loader_and_main_js_has_no_duplicate_nav_bindings(self):
+        from pathlib import Path
+        from django.conf import settings
+
+        base = Path(settings.BASE_DIR)
+        loader_tpl = (base / "templates/partials/loader.html").read_text(encoding="utf-8")
+        ui_pos = loader_tpl.find("assets/js/ui-common.js")
+        loader_pos = loader_tpl.find("assets/js/loader.js")
+        self.assertGreaterEqual(ui_pos, 0, "ui-common.js belum dimuat di partials/loader.html")
+        self.assertGreater(loader_pos, ui_pos, "ui-common.js harus dimuat sebelum loader.js")
+
+        main_js = (base / "static/assets/js/main.js").read_text(encoding="utf-8")
+        self.assertNotIn("kategoriItem", main_js)
+        self.assertNotIn("hamburger", main_js)
+
+    def test_external_js_modules_exist_and_have_valid_syntax(self):
+        import shutil
+        import subprocess
+        from pathlib import Path
+        from django.conf import settings
+
+        js_dir = Path(settings.BASE_DIR) / "static/assets/js"
+        required = (
+            "main.js",
+            "ui-common.js",
+            "auth-forms.js",
+            "scan-lookup.js",
+            "return-inspection.js",
+        )
+        node_bin = shutil.which("node")
+        for name in required:
+            path = js_dir / name
+            self.assertTrue(path.is_file(), f"Berkas JS tidak ditemukan: {path}")
+            if node_bin:
+                proc = subprocess.run(
+                    [node_bin, "--check", str(path)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Syntax error di {name}: {proc.stderr or proc.stdout}",
+                )
+
+
+class ContentSecurityPolicyHeaderTests(BaseAuthTest):
+    """Regresi Task 3: header Content-Security-Policy ketat (script-src 'self')."""
+
+    @staticmethod
+    def _parse_csp(header_value: str) -> dict[str, list[str]]:
+        directives = {}
+        for raw_part in (header_value or "").split(";"):
+            part = raw_part.strip()
+            if not part:
+                continue
+            tokens = part.split()
+            directives[tokens[0].lower()] = tokens[1:]
+        return directives
+
+    def _assert_strict_csp(self, resp):
+        header = resp.headers.get("Content-Security-Policy")
+        self.assertTrue(bool(header), "Header Content-Security-Policy harus ada pada response.")
+        csp = self._parse_csp(header)
+        self.assertEqual(csp.get("default-src"), ["'self'"])
+        self.assertEqual(csp.get("script-src"), ["'self'"])
+        self.assertNotIn("'unsafe-inline'", csp.get("script-src", []))
+        self.assertNotIn("'unsafe-eval'", csp.get("script-src", []))
+        self.assertIn("'self'", csp.get("style-src", []))
+        self.assertIn("'unsafe-inline'", csp.get("style-src", []))
+        self.assertIn("'self'", csp.get("img-src", []))
+        self.assertIn("data:", csp.get("img-src", []))
+        self.assertEqual(csp.get("font-src"), ["'self'"])
+        self.assertEqual(csp.get("connect-src"), ["'self'"])
+        self.assertEqual(csp.get("object-src"), ["'none'"])
+        self.assertEqual(csp.get("base-uri"), ["'self'"])
+        self.assertEqual(csp.get("form-action"), ["'self'"])
+        self.assertEqual(csp.get("frame-ancestors"), ["'none'"])
+
+    def test_strict_csp_header_present_on_public_auth_and_error_pages(self):
+        for url, expected_status in (
+            (reverse("home"), 200),
+            (reverse("accounts:login"), 200),
+            (reverse("accounts:register"), 200),
+            (reverse("catalog:product_list"), 200),
+            (reverse("rentals:cart_detail"), 200),
+            ("/halaman-tidak-ada-csp/", 404),
+        ):
+            with self.subTest(url=url):
+                resp = self.client.get(url)
+                self.assertEqual(resp.status_code, expected_status)
+                self._assert_strict_csp(resp)
+
+    def test_strict_csp_header_present_on_authenticated_admin_dashboard(self):
+        import re
+        from accounts.roles import ROLE_ADMIN, assign_role
+
+        admin_u = self.make_user(username="adm_csp", email="adm_csp@example.com", is_staff=True)
+        assign_role(admin_u, ROLE_ADMIN)
+        self.client.force_login(admin_u)
+
+        resp = self.client.get(reverse("accounts:admin_dashboard"))
+        self.assertEqual(resp.status_code, 200)
+        self._assert_strict_csp(resp)
+
+        html = resp.content.decode("utf-8")
+        srcs = re.findall(r'<script\b[^>]*\bsrc=["\']([^"\']+)["\']', html, flags=re.I)
+        static_srcs = [s for s in srcs if "/static/" in s]
+        self.assertGreaterEqual(len(static_srcs), 3)
+        for src in static_srcs:
+            self.assertTrue(
+                src.endswith(f"?v={settings.STATIC_ASSET_VERSION}"),
+                f"Script {src} di /dashboard/admin/ belum membawa ?v={settings.STATIC_ASSET_VERSION}",
+            )
+
+
+class P2AppRateLimitTests(BaseAuthTest):
+    """Regresi Task 1 (AUD-M04, AUD-M18): TTL rate-limit tetap & reset O(1) berbasis epoch."""
+
+    def test_aud_m04_bump_preserves_window_ttl_instead_of_default_300s(self):
+        from unittest.mock import patch
+        from accounts import ratelimit
+
+        recorded_timeouts = []
+        orig_set = ratelimit.cache.set
+
+        def spy_set(key, value, timeout=None, *args, **kwargs):
+            recorded_timeouts.append((key, value, timeout))
+            return orig_set(key, value, timeout, *args, **kwargs)
+
+        with patch.object(ratelimit.cache, "set", side_effect=spy_set):
+            c1 = ratelimit.bump("rl:test:m04:long", 600)
+            c2 = ratelimit.bump("rl:test:m04:long", 600)
+            s1 = ratelimit.bump("rl:test:m04:short", 60)
+            s2 = ratelimit.bump("rl:test:m04:short", 60)
+
+        self.assertEqual((c1, c2), (1, 2))
+        self.assertEqual((s1, s2), (1, 2))
+        self.assertEqual(ratelimit.attempt_count("rl:test:m04:long"), 2)
+        long_sets = [t for k, _, t in recorded_timeouts if k == "rl:test:m04:long"]
+        short_sets = [t for k, _, t in recorded_timeouts if k == "rl:test:m04:short"]
+        self.assertTrue(long_sets and all(500 <= t <= 600 for t in long_sets), long_sets)
+        self.assertTrue(short_sets and all(1 <= t <= 60 for t in short_sets), short_sets)
+
+    def test_aud_m18_reset_all_and_reset_ip_are_o1_and_preserve_unrelated_cache(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from accounts import ratelimit
+        from accounts.roles import ROLE_ADMIN, assign_role
+
+        ratelimit.cache.set("unrelated_key_m18", "keep_value", 300)
+        admin_u = self.make_user(username="adm_m18", email="adm_m18@example.com", is_staff=True)
+        assign_role(admin_u, ROLE_ADMIN)
+        target = self.make_user(username="tgt_m18", email="tgt_m18@example.com")
+
+        ip_a = "203.0.113.10"
+        ip_b = "203.0.113.20"
+        for _ in range(settings.RATE_LIMIT_LOGIN_ATTEMPTS):
+            ratelimit.login_bump(ip_a, target.username)
+            ratelimit.login_bump(ip_b, "other_user")
+
+        self.assertTrue(ratelimit.login_blocked(ip_a, target.username))
+        self.assertTrue(ratelimit.login_blocked(ip_b, "other_user"))
+
+        self.client.force_login(admin_u)
+        with CaptureQueriesContext(connection) as ctx:
+            res = self.client.post(
+                reverse("accounts:admin_reset_ratelimit"),
+                {"ip": ip_a},
+            )
+        self.assertEqual(res.status_code, 302)
+
+        full_user_scans = [
+            q["sql"]
+            for q in ctx.captured_queries
+            if "accounts_user" in q["sql"] and "WHERE" not in q["sql"].upper()
+        ]
+        self.assertEqual(full_user_scans, [], f"Query O(N) user masih berjalan: {full_user_scans}")
+        self.assertFalse(ratelimit.login_blocked(ip_a, target.username))
+        self.assertFalse(ratelimit.login_blocked(ip_a, "anything_else"))
+        self.assertTrue(ratelimit.login_blocked(ip_b, "other_user"))
+
+        ratelimit.reset_all()
+        self.assertFalse(ratelimit.login_blocked(ip_b, "other_user"))
+        self.assertEqual(ratelimit.cache.get("unrelated_key_m18"), "keep_value")
+
+
+class P2AppAuthAndSessionHardeningTests(BaseAuthTest):
+    """Regresi Task 2 (AUD-M05, AUD-M06, AUD-M07, AUD-M08, AUD-M10)."""
+
+    def test_aud_m05_disable_lockout_and_demotion_invalidate_existing_sessions(self):
+        from django.test import Client
+        from accounts.roles import ROLE_ADMIN, ROLE_CASHIER, ROLE_CUSTOMER, assign_role
+
+        admin_u = self.make_user(username="adm_m05", email="adm_m05@example.com", is_staff=True)
+        assign_role(admin_u, ROLE_ADMIN)
+
+        # 1) Disable -> re-enable tidak menghidupkan kembali session cookie lama
+        u1 = self.make_user(username="sess_u1", email="sess_u1@example.com")
+        assign_role(u1, ROLE_CUSTOMER)
+        c1 = Client()
+        self.assertEqual(
+            c1.post(reverse("accounts:login"), {"username": u1.username, "password": GOOD_PASSWORD}).status_code,
+            302,
+        )
+        self.assertEqual(c1.get(reverse("accounts:dashboard")).status_code, 200)
+
+        adm_client = Client()
+        adm_client.force_login(admin_u)
+        adm_client.post(reverse("accounts:admin_user_toggle", args=[u1.pk]))
+        adm_client.post(reverse("accounts:admin_user_toggle", args=[u1.pk]))
+        res1 = c1.get(reverse("accounts:dashboard"))
+        self.assertEqual(res1.status_code, 302)
+        self.assertIn("/login/", res1["Location"])
+
+        # 2) Lockout mencabut session aktif
+        u2 = self.make_user(username="sess_u2", email="sess_u2@example.com")
+        assign_role(u2, ROLE_CUSTOMER)
+        c2 = Client()
+        self.assertEqual(
+            c2.post(reverse("accounts:login"), {"username": u2.username, "password": GOOD_PASSWORD}).status_code,
+            302,
+        )
+        for idx in range(settings.ACCOUNT_LOCKOUT_THRESHOLD):
+            Client().post(
+                reverse("accounts:login"),
+                {"username": u2.username, "password": "Salah#Banget1"},
+                REMOTE_ADDR=f"198.51.100.{idx + 1}",
+            )
+        u2.refresh_from_db()
+        self.assertTrue(u2.is_locked)
+        res2 = c2.get(reverse("accounts:dashboard"))
+        self.assertEqual(res2.status_code, 302)
+        self.assertIn("/login/", res2["Location"])
+
+        # 3) Demosi role dari Admin mencabut session aktif & is_staff
+        u3 = self.make_user(username="sess_u3", email="sess_u3@example.com", is_staff=True)
+        assign_role(u3, ROLE_ADMIN)
+        c3 = Client()
+        self.assertEqual(
+            c3.post(reverse("accounts:login"), {"username": u3.username, "password": GOOD_PASSWORD}).status_code,
+            302,
+        )
+        assign_role(u3, ROLE_CASHIER)
+        u3.refresh_from_db()
+        self.assertFalse(u3.is_staff)
+        res3 = c3.get(reverse("accounts:dashboard"))
+        self.assertEqual(res3.status_code, 302)
+        self.assertIn("/login/", res3["Location"])
+
+    def test_aud_m06_assign_role_and_setrole_clear_is_staff_and_get_does_not_write_roles(self):
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from accounts.roles import ROLE_ADMIN, ROLE_CASHIER, ROLE_CUSTOMER, assign_role
+
+        u = self.make_user(username="role_demote_u", email="role_demote@example.com")
+        assign_role(u, ROLE_ADMIN)
+        u.refresh_from_db()
+        self.assertTrue(u.is_staff)
+
+        assign_role(u, ROLE_CASHIER)
+        u.refresh_from_db()
+        self.assertFalse(u.is_staff)
+
+        assign_role(u, ROLE_ADMIN)
+        call_command("setrole", u.username, ROLE_CUSTOMER)
+        u.refresh_from_db()
+        self.assertFalse(u.is_staff)
+
+        adm = self.make_user(username="adm_get_m06", email="adm_get_m06@example.com", is_staff=True)
+        assign_role(adm, ROLE_ADMIN)
+        self.client.force_login(adm)
+        with patch("accounts.roles.ensure_roles", side_effect=AssertionError("ensure_roles dipanggil saat GET")):
+            self.assertEqual(self.client.get(reverse("accounts:admin_user_add")).status_code, 200)
+            self.assertEqual(self.client.get(reverse("accounts:admin_user_manage", args=[u.pk])).status_code, 200)
+
+    def test_aud_m07_locked_login_returns_generic_error_and_register_hides_duplicate_field(self):
+        u = self.make_user(username="enum_u", email="enum@example.com")
+        User.objects.filter(pk=u.pk).update(
+            failed_login_attempts=10,
+            locked_until=timezone.now() + timedelta(minutes=15),
+        )
+        res_lock = self.client.post(
+            reverse("accounts:login"),
+            {"username": u.username, "password": GOOD_PASSWORD},
+        )
+        body_lock = res_lock.content.decode("utf-8")
+        self.assertIn("Username/email atau password tidak valid.", body_lock)
+        self.assertNotIn("sementara tidak dapat digunakan", body_lock)
+
+        res_dup_u = self.client.post(
+            reverse("accounts:register"),
+            self.register_payload(username=u.username, email="baru_lain@example.com"),
+        )
+        res_dup_e = self.client.post(
+            reverse("accounts:register"),
+            self.register_payload(username="user_lain_99", email=u.email),
+        )
+        for res in (res_dup_u, res_dup_e):
+            html = res.content.decode("utf-8")
+            self.assertEqual(res.status_code, 200)
+            self.assertNotIn("sudah digunakan", html)
+            self.assertNotIn("sudah terdaftar", html)
+            self.assertIn("Registrasi gagal. Periksa kembali data yang Anda masukkan.", html)
+
+    def test_aud_m08_password_change_ratelimited_logged_blocks_aba_and_admin_reset_expires(self):
+        from accounts.forms import PasswordChangeForm
+        from accounts.roles import ROLE_ADMIN, ROLE_CUSTOMER, assign_role
+
+        admin_u = self.make_user(username="adm_m08", email="adm_m08@example.com", is_staff=True)
+        assign_role(admin_u, ROLE_ADMIN)
+        victim = self.make_user(username="vic_m08", email="vic_m08@example.com")
+        assign_role(victim, ROLE_CUSTOMER)
+
+        # Admin reset memaksa password_expired = True
+        self.client.force_login(admin_u)
+        new_pw = "Rotasi!Baru2027"
+        res_adm = self.client.post(
+            reverse("accounts:admin_user_manage", args=[victim.pk]),
+            {"action": "reset_password", "new_password": new_pw, "new_password_confirmation": new_pw},
+        )
+        self.assertEqual(res_adm.status_code, 302)
+        victim.refresh_from_db()
+        self.assertTrue(victim.password_expired)
+
+        # Cegah reuse A -> B -> A
+        pw_b = "Baru!Aman2027X"
+        f_ab = PasswordChangeForm(
+            victim,
+            {"current_password": new_pw, "new_password": pw_b, "new_password_confirmation": pw_b},
+        )
+        self.assertTrue(f_ab.is_valid(), f_ab.errors)
+        victim.set_password(pw_b)
+        victim.save(update_fields=["password", "password_changed_at", "previous_password_hash"])
+
+        f_aba = PasswordChangeForm(
+            victim,
+            {"current_password": pw_b, "new_password": new_pw, "new_password_confirmation": new_pw},
+        )
+        self.assertFalse(f_aba.is_valid())
+
+        # Salah current password mencatat PASSWORD_CHANGED FAILURE dan dibatasi 429
+        self.client.force_login(victim)
+        for _ in range(settings.RATE_LIMIT_LOGIN_ATTEMPTS):
+            r_fail = self.client.post(
+                reverse("accounts:password_change"),
+                {"current_password": "Salah!Password9", "new_password": "Lain!Password9", "new_password_confirmation": "Lain!Password9"},
+            )
+            self.assertEqual(r_fail.status_code, 200)
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=victim,
+                event_type=SecurityEvent.PASSWORD_CHANGED,
+                status=SecurityEvent.STATUS_FAILURE,
+            ).exists()
+        )
+        r_429 = self.client.post(
+            reverse("accounts:password_change"),
+            {"current_password": pw_b, "new_password": "Lain!Password9", "new_password_confirmation": "Lain!Password9"},
+        )
+        self.assertEqual(r_429.status_code, 429)
+
+    def test_aud_m10_registration_rejects_unicode_homograph_username(self):
+        from accounts.forms import RegistrationForm
+
+        form = RegistrationForm(data=self.register_payload(username="\u0430dmin"))
+        self.assertFalse(form.is_valid())
+        self.assertIn("username", form.errors)
+
+
+class P2AppCsvAuditAndJsRedirectTests(BaseAuthTest):
+    """Pengujian P2-App Task 3: sanitasi CSV, audit log lengkap, dan URL guard JS (AUD-M09, AUD-M11, AUD-M17)."""
+
+    def test_aud_m09_csv_safe_neutralizes_leading_whitespace_newline_and_pipe(self):
+        from accounts.views import _csv_safe
+
+        for payload in ("\n=1+1", "  +cmd", "\t@SUM(A1)", "|calc", " \r\n-2+3"):
+            sanitized = _csv_safe(payload)
+            self.assertTrue(
+                sanitized.startswith("'"),
+                msg=f"Expected leading apostrophe for {payload!r}, got {sanitized!r}",
+            )
+
+    def test_aud_m11_audit_events_logged_and_failed_login_hides_raw_identifier(self):
+        import io
+        from django.contrib import admin as dj_admin
+        from django.core.management import call_command
+        from django.test import RequestFactory
+
+        from accounts.roles import ROLE_ADMIN, ROLE_CASHIER, assign_role
+        from accounts.security import log_event
+
+        # 1) Login gagal (form valid & form invalid) tidak mencatat identifier mentah ke SecurityEvent
+        secret_like = "AccidentalPass#99"
+        self.client.post(
+            reverse("accounts:login"),
+            {"username": secret_like, "password": "WrongPassword!1"},
+        )
+        self.client.post(
+            reverse("accounts:login"),
+            {"username": secret_like, "password": ""},
+        )
+        failed_events = list(
+            SecurityEvent.objects.filter(event_type=SecurityEvent.LOGIN_FAILED)
+        )
+        self.assertGreaterEqual(len(failed_events), 2)
+        for ev in failed_events:
+            self.assertNotIn(secret_like, ev.description)
+            self.assertIn("id_hash=", ev.description)
+
+        # 2) Update profil di /settings/ dicatat ke SecurityEvent
+        u_prof = self.make_user(username="prof_m11", email="prof_m11@example.com")
+        self.client.force_login(u_prof)
+        res_prof = self.client.post(
+            reverse("accounts:settings"),
+            {
+                "form_type": "profile",
+                "first_name": "PendakiBaru",
+                "last_name": "Selatan",
+                "email": u_prof.email,
+                "phone_number": "081234567890",
+            },
+        )
+        self.assertEqual(res_prof.status_code, 200)
+        u_prof.refresh_from_db()
+        self.assertEqual(u_prof.first_name, "PendakiBaru")
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=u_prof,
+                event_type=SecurityEvent.ADMIN_USER_UPDATED,
+                description__contains="action=self_profile_update",
+            ).exists()
+        )
+
+        # 3) Ekspor CSV keamanan & laporan dicatat ke SecurityEvent
+        adm = self.make_user(
+            username="adm_m11", email="adm_m11@example.com", is_staff=True
+        )
+        assign_role(adm, ROLE_ADMIN)
+        self.client.force_login(adm)
+        r_sec_csv = self.client.get(reverse("accounts:admin_security"), {"export": "csv"})
+        self.assertEqual(r_sec_csv.status_code, 200)
+        r_rep_csv = self.client.get(reverse("accounts:admin_reports"), {"export": "csv"})
+        self.assertEqual(r_rep_csv.status_code, 200)
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=adm,
+                event_type=SecurityEvent.ADMIN_SECURITY_OVERRIDE,
+                description__contains="action=export_security_csv",
+            ).exists()
+        )
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=adm,
+                event_type=SecurityEvent.ADMIN_SECURITY_OVERRIDE,
+                description__contains="action=export_reports_csv",
+            ).exists()
+        )
+
+        # 4) setrole management command dicatat ke SecurityEvent
+        out = io.StringIO()
+        call_command("setrole", u_prof.username, ROLE_CASHIER, stdout=out)
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=u_prof,
+                event_type=SecurityEvent.ADMIN_USER_UPDATED,
+                description__contains="action=cli_setrole",
+            ).exists()
+        )
+
+        # 5) Django UserAdmin.save_model dicatat ke SecurityEvent
+        user_admin = dj_admin.site._registry[User]
+        rf = RequestFactory()
+        req = rf.post("/admin/accounts/user/")
+        req.user = adm
+        req.META["REMOTE_ADDR"] = "127.0.0.1"
+        target_u = self.make_user(username="djadm_t", email="djadm_t@example.com")
+
+        class _DummyForm:
+            changed_data = ["first_name"]
+
+        target_u.first_name = "ChangedByAdmin"
+        user_admin.save_model(req, target_u, _DummyForm(), change=True)
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=adm,
+                event_type=SecurityEvent.ADMIN_USER_UPDATED,
+                description__contains="action=django_admin_user_change",
+            ).exists()
+        )
+
+        # 6) Log formatting mencegah newline/quote injection menjadi baris tunggal desc="..."
+        with self.assertLogs("trailgear.security", level="INFO") as cm:
+            log_event(
+                None,
+                SecurityEvent.LOGIN_FAILED,
+                SecurityEvent.STATUS_FAILURE,
+                description='line1\nfake=INJECTED\r"quoted"',
+            )
+        self.assertEqual(len(cm.output), 1)
+        self.assertNotIn("\n", cm.output[0])
+        self.assertNotIn("\r", cm.output[0])
+        self.assertIn('desc="', cm.output[0])
+
+    def test_aud_m17_js_redirect_helpers_block_backslash_urls(self):
+        import shutil
+        import subprocess
+
+        js_files = [
+            settings.BASE_DIR / "static" / "assets" / "js" / "scan-lookup.js",
+            settings.BASE_DIR / "static" / "assets" / "js" / "cart-add.js",
+            settings.BASE_DIR / "static" / "assets" / "js" / "ui-common.js",
+        ]
+        node_bin = shutil.which("node")
+        for path in js_files:
+            content = path.read_text(encoding="utf-8")
+            self.assertIn(
+                "new URL(",
+                content,
+                msg=f"{path.name} harus memvalidasi URL same-origin via new URL(...)",
+            )
+            self.assertIn(
+                "window.location.origin",
+                content,
+                msg=f"{path.name} harus memeriksa origin === window.location.origin",
+            )
+            self.assertTrue(
+                r"\\" in content,
+                msg=f"{path.name} harus menolak backslash pada URL",
+            )
+            if node_bin:
+                proc = subprocess.run(
+                    [node_bin, "--check", str(path)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
+class P2AppCryptoSettingsAndDocsTests(BaseAuthTest):
+    """Pengujian P2-App Task 6: strict PII decrypt, key rotation, fail-closed settings & redaksi docs (AUD-M15, AUD-M16, AUD-M19)."""
+
+    def test_aud_m15_strict_decrypt_rejects_plaintext_normalize_phone_and_rotate_command(self):
+        import base64
+        import os as _os
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from django.core.management import call_command
+        from django.utils import timezone
+        from config.crypto import (
+            ENC_V1_PREFIX,
+            LEGACY_V1_AAD,
+            DecryptionError,
+            decrypt_value,
+            encrypt_value,
+            normalize_phone,
+            parse_field_encryption_keys,
+        )
+        from rentals.models import RentalOrder
+
+        # 1) Non-empty plaintext ditolak saat ALLOW_LEGACY_PLAINTEXT_PII=False
+        with self.assertRaises(DecryptionError):
+            decrypt_value("081234567890", context="accounts.user.phone_number")
+        self.assertEqual(decrypt_value("", context="accounts.user.phone_number"), "")
+        self.assertIsNone(decrypt_value(None, context="accounts.user.phone_number"))
+
+        tok = encrypt_value("Jl. Sindoro 12", context="accounts.user.address")
+        self.assertEqual(decrypt_value(tok, context="accounts.user.address"), "Jl. Sindoro 12")
+
+        # Kompatibilitas baca token legacy enc:v1 tetap terjaga
+        kid, key_bytes = parse_field_encryption_keys(
+            settings.FIELD_ENCRYPTION_KEYS, debug=settings.DEBUG, secret_key=settings.SECRET_KEY
+        )[0]
+        nonce = b"1" * 12
+        ct = AESGCM(key_bytes).encrypt(nonce, b"legacy-v1-val", LEGACY_V1_AAD)
+        v1_tok = f"{ENC_V1_PREFIX}{kid}:{base64.urlsafe_b64encode(nonce + ct).decode('ascii')}"
+        self.assertEqual(decrypt_value(v1_tok, context="accounts.user.address"), "legacy-v1-val")
+
+        # ALLOW_LEGACY_PLAINTEXT_PII=True / allow_plaintext=True mengizinkan plaintext
+        with override_settings(ALLOW_LEGACY_PLAINTEXT_PII=True):
+            self.assertEqual(
+                decrypt_value("081234567890", context="accounts.user.phone_number"),
+                "081234567890",
+            )
+        self.assertEqual(
+            decrypt_value("081234567890", context="accounts.user.phone_number", allow_plaintext=True),
+            "081234567890",
+        )
+
+        # 2) normalize_phone menangani awalan 0062, +620, dan 00620
+        self.assertEqual(normalize_phone("00628123456789"), "08123456789")
+        self.assertEqual(normalize_phone("+6208123456789"), "08123456789")
+        self.assertEqual(normalize_phone("006208123456789"), "08123456789")
+
+        # 3) rotate_pii_keys memutar enkripsi User & RentalOrder, termasuk menjaga NIK masked
+        from django.db import connection
+
+        u = self.make_user(
+            username="rot_m15",
+            email="rot_m15@example.com",
+            phone_number="081211112222",
+            address="Jl. Prau No. 5",
+        )
+        o_active = RentalOrder.objects.create(
+            user=u,
+            full_name="Rot User",
+            phone_number="081211112222",
+            id_card_number="3301234567890011",
+            pickup_plan_date=timezone.localdate(),
+            return_plan_date=timezone.localdate(),
+        )
+        o_masked = RentalOrder.objects.create(
+            user=u,
+            full_name="Rot Masked",
+            phone_number="081211112222",
+            id_card_number="3301********0099",
+            id_card_hash="",
+            id_card_last4="0099",
+            id_card_masked_at=timezone.now(),
+            status=RentalOrder.Status.KEMBALI,
+            pickup_plan_date=timezone.localdate(),
+            return_plan_date=timezone.localdate(),
+        )
+
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT address FROM accounts_user WHERE id = %s", [u.pk])
+            raw_addr_before = cursor.fetchone()[0]
+
+        new_k_b64 = base64.urlsafe_b64encode(_os.urandom(32)).decode("ascii")
+        rotated_keys = f"krot2:{new_k_b64},{settings.FIELD_ENCRYPTION_KEYS}"
+        prev_env = _os.environ.get("FIELD_ENCRYPTION_KEYS")
+        _os.environ["FIELD_ENCRYPTION_KEYS"] = rotated_keys
+        try:
+            with override_settings(FIELD_ENCRYPTION_KEYS=rotated_keys):
+                if hasattr(parse_field_encryption_keys, "cache_clear"):
+                    parse_field_encryption_keys.cache_clear()
+                call_command("rotate_pii_keys", dry_run=True)
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT address FROM accounts_user WHERE id = %s", [u.pk])
+                    self.assertEqual(cursor.fetchone()[0], raw_addr_before)
+
+                call_command("rotate_pii_keys")
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT address FROM accounts_user WHERE id = %s", [u.pk])
+                    raw_addr_after = cursor.fetchone()[0]
+                    cursor.execute("SELECT id_card_number FROM rentals_rental_order WHERE id = %s", [o_active.pk])
+                    raw_nik_after = cursor.fetchone()[0]
+                self.assertTrue(raw_addr_after.startswith("enc:v2:krot2:"))
+                self.assertTrue(raw_nik_after.startswith("enc:v2:krot2:"))
+
+                o_masked.refresh_from_db()
+                self.assertEqual(o_masked.id_card_number, "3301********0099")
+                self.assertEqual(o_masked.id_card_hash, "")
+        finally:
+            if prev_env is None:
+                _os.environ.pop("FIELD_ENCRYPTION_KEYS", None)
+            else:
+                _os.environ["FIELD_ENCRYPTION_KEYS"] = prev_env
+            if hasattr(parse_field_encryption_keys, "cache_clear"):
+                parse_field_encryption_keys.cache_clear()
+
+    def test_aud_m16_settings_source_defaults_fail_closed_when_debug_false(self):
+        import base64
+        import json
+        import os as _os
+        import subprocess
+        import sys
+
+        clean_env = {
+            k: v
+            for k, v in _os.environ.items()
+            if not k.startswith(("DJANGO_", "FIELD_", "DB_", "ALLOW_LEGACY_PLAINTEXT"))
+        }
+        clean_env.update(
+            {
+                "DJANGO_SKIP_DOTENV": "1",
+                "DJANGO_SETTINGS_MODULE": "config.settings",
+                "DJANGO_SECRET_KEY": "p2app-prod-check-secret-" + ("Z9x!" * 12),
+                "FIELD_ENCRYPTION_KEYS": "k1:" + base64.urlsafe_b64encode(b"B" * 32).decode("ascii"),
+                "FIELD_HASH_PEPPER": "c" * 64,
+                "DJANGO_ALLOWED_HOSTS": "example.com",
+            }
+        )
+        script = (
+            "import json, django; django.setup(); "
+            "from django.conf import settings; "
+            "print(json.dumps({"
+            "'DEBUG': settings.DEBUG, "
+            "'ALLOW_LEGACY_PLAINTEXT_PII': getattr(settings, 'ALLOW_LEGACY_PLAINTEXT_PII', None), "
+            "'SESSION_COOKIE_SECURE': settings.SESSION_COOKIE_SECURE, "
+            "'CSRF_COOKIE_SECURE': settings.CSRF_COOKIE_SECURE, "
+            "'SECURE_SSL_REDIRECT': settings.SECURE_SSL_REDIRECT, "
+            "'SECURE_HSTS_SECONDS': settings.SECURE_HSTS_SECONDS, "
+            "'sslmode': settings.DATABASES['default']['OPTIONS'].get('sslmode')"
+            "}))"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(settings.BASE_DIR),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        parsed = json.loads(proc.stdout.strip())
+        self.assertIs(parsed["DEBUG"], False)
+        self.assertIs(parsed["ALLOW_LEGACY_PLAINTEXT_PII"], False)
+        self.assertIs(parsed["SESSION_COOKIE_SECURE"], True)
+        self.assertIs(parsed["CSRF_COOKIE_SECURE"], True)
+        self.assertIs(parsed["SECURE_SSL_REDIRECT"], True)
+        self.assertEqual(parsed["SECURE_HSTS_SECONDS"], 31536000)
+        self.assertEqual(parsed["sslmode"], "require")
+
+        chk = subprocess.run(
+            [sys.executable, "manage.py", "check", "--deploy"],
+            cwd=str(settings.BASE_DIR),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+        )
+        combined = chk.stdout + "\n" + chk.stderr
+        for code in ("security.W004", "security.W008", "security.W012", "security.W016"):
+            self.assertNotIn(code, combined)
+
+    def test_aud_m19_cheat_sheet_redacts_internal_topology_and_honeypot_paths(self):
+        doc_path = settings.BASE_DIR / "docs" / "cheat-sheet-log-dan-database.md"
+        content = doc_path.read_text(encoding="utf-8")
+        for forbidden in (
+            "5439",
+            "admin1",
+            "/phpmyadmin",
+            "/wp-login.php",
+            "/backup.sql",
+            "3306",
+            "6379",
+            "8081",
+            "tg-node-03",
+        ):
+            self.assertNotIn(
+                forbidden,
+                content,
+                msg=f"Tokoh/topologi sensitif '{forbidden}' masih ada di cheat-sheet.",
+            )
+
+    def test_review_fixes_static_version_cashier_demotion_and_pw_form_guard(self):
+        from accounts.forms import PasswordChangeForm
+        from accounts.roles import ROLE_CASHIER, ROLE_CUSTOMER, assign_role
+
+        # 1) STATIC_ASSET_VERSION bumped pasca perubahan JS
+        self.assertGreaterEqual(settings.STATIC_ASSET_VERSION, "20261221")
+
+        # 2) Demosi Cashier -> Customer via assign_role merotasi session_nonce
+        c = self.make_user(username="demote_cas", email="demote_cas@example.com")
+        assign_role(c, ROLE_CASHIER)
+        nonce_before = c.session_nonce
+        assign_role(c, ROLE_CUSTOMER)
+        c.refresh_from_db()
+        self.assertNotEqual(c.session_nonce, nonce_before)
+
+        # 3) PasswordChangeForm tidak membocorkan error previous_password_hash saat current_password salah
+        old_pw = "Lama!Aman2026X"
+        c.set_password(old_pw)
+        c.save(update_fields=["password", "password_changed_at", "previous_password_hash"])
+        c.set_password("Baru!Aman2026Y")
+        c.save(update_fields=["password", "password_changed_at", "previous_password_hash"])
+        f_bad_cur = PasswordChangeForm(
+            c,
+            {
+                "current_password": "Salah!Password9",
+                "new_password": old_pw,
+                "new_password_confirmation": old_pw,
+            },
+        )
+        self.assertFalse(f_bad_cur.is_valid())
+        self.assertIn("current_password", f_bad_cur.errors)
+        self.assertNotIn("new_password", f_bad_cur.errors)
+
+
+class PiiAccessLogDedupTests(TestCase):
+    """Task 3: deduplikasi log_pii_access per-request dan cache 5 detik."""
+
+    def setUp(self):
+        from django.test import RequestFactory
+
+        cache.clear()
+        self.factory = RequestFactory()
+        self.staff = User.objects.create_user(
+            username="pii_staff_u",
+            email="pii_staff_u@example.com",
+            password="Staff!Pass2026_8a",
+        )
+
+    def test_same_request_deduplicated_and_cache_suppresses_repeat(self):
+        from accounts.security import log_pii_access
+
+        req1 = self.factory.get("/orders/TG-20261224-0001/")
+        first = log_pii_access(
+            req1,
+            order_code="TG-20261224-0001",
+            nik_masked="3301********0099",
+            phone_masked="0812****8899",
+            jalur="order_detail",
+            user=self.staff,
+        )
+        second_same_req = log_pii_access(
+            req1,
+            order_code="TG-20261224-0001",
+            nik_masked="3301********0099",
+            phone_masked="0812****8899",
+            jalur="order_detail",
+            user=self.staff,
+        )
+        req2 = self.factory.get("/orders/TG-20261224-0001/")
+        third_within_ttl = log_pii_access(
+            req2,
+            order_code="TG-20261224-0001",
+            nik_masked="3301********0099",
+            phone_masked="0812****8899",
+            jalur="order_detail",
+            user=self.staff,
+        )
+        other_order = log_pii_access(
+            req2,
+            order_code="TG-20261224-0002",
+            nik_masked="3301********0099",
+            phone_masked="0812****8899",
+            jalur="order_detail",
+            user=self.staff,
+        )
+
+        self.assertTrue(first)
+        self.assertFalse(second_same_req)
+        self.assertFalse(third_within_ttl)
+        self.assertTrue(other_order)
+        events = SecurityEvent.objects.filter(
+            event_type=SecurityEvent.PII_REVEALED
+        ).order_by("id")
+        self.assertEqual(events.count(), 2)
+        self.assertIn("nik=3301********0099", events[0].description)
+        self.assertIn("phone=0812****8899", events[0].description)
+        self.assertIn("jalur=order_detail", events[0].description)
+
+
+
 
 
 

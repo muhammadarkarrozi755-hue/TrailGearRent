@@ -38,7 +38,7 @@
         <div class="rt-card-body">
           <div class="rt-meta-grid">
             <div><div class="k">Nama Pelanggan</div><div class="v">{{ order.full_name }}</div></div>
-            <div><div class="k">NIK KTP</div><div class="v">{{ order.id_card_number }}</div></div>
+            <div><div class="k">NIK KTP</div><div class="v">{{ order.masked_id_card_number }}</div></div>
             <div><div class="k">No. HP / WhatsApp</div><div class="v">{{ order.phone_number }}</div></div>
             <div><div class="k">Tanggal Ambil</div><div class="v">{{ order.pickup_plan_date|date:"d M Y" }}</div></div>
             <div><div class="k">Rencana Kembali</div><div class="v">{{ order.return_plan_date|date:"d M Y" }}</div></div>
@@ -72,7 +72,8 @@
     </div>
 
     <form method="post" class="rt-card" style="margin-top:24px" id="returnForm"
-          data-daily="{{ daily_rate }}" data-plan="{{ order.return_plan_date|date:'Y-m-d' }}">
+          data-daily="{{ daily_rate }}" data-plan="{{ order.return_plan_date|date:'Y-m-d' }}"
+          data-date-input-id="{{ form.actual_return_date.id_for_label }}">
       {% csrf_token %}
 
       <div class="rt-card-head"><span class="rt-card-title">Checklist Kondisi Barang</span></div>
@@ -135,51 +136,5 @@
 {% endblock %}
 
 {% block extra_scripts %}
-<script>
-  (function () {
-    const form = document.getElementById("returnForm");
-    if (!form) return;
-    const daily = parseInt(form.dataset.daily || "0", 10);
-    const plan = new Date(form.dataset.plan + "T00:00:00");
-    const dateInput = document.getElementById("{{ form.actual_return_date.id_for_label }}");
-    const sumOverdue = document.getElementById("sumOverdue");
-    const sumDamage = document.getElementById("sumDamage");
-    const sumTotal = document.getElementById("sumTotal");
-    const fmt = (n) => "Rp " + n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-    const badges = document.querySelectorAll(".rt-inspect-badge .rt-pill");
-
-    function damageSum() {
-      let total = 0;
-      form.querySelectorAll("input[name^='damage_']").forEach((el) => {
-        total += Math.max(0, parseInt(el.value || "0", 10) || 0);
-      });
-      return total;
-    }
-
-    function recalc() {
-      let overdue = 0;
-      if (dateInput && dateInput.value) {
-        const d = new Date(dateInput.value + "T00:00:00");
-        const days = Math.floor((d - plan) / 86400000);
-        overdue = days > 0 ? days * daily : 0;
-      }
-      const damage = damageSum();
-      sumOverdue.textContent = fmt(overdue);
-      sumDamage.textContent = fmt(damage);
-      sumTotal.textContent = fmt(overdue + damage);
-      if (badges.length) {
-        const d = dateInput && dateInput.value ? Math.floor((new Date(dateInput.value + "T00:00:00") - plan) / 86400000) : 0;
-        badges[0].textContent = d > 0 ? `Terlambat ${d} hari (Denda ${fmt(overdue)})` : "Tepat Waktu";
-        badges[0].classList.toggle("inspect-late", d > 0);
-        badges[0].classList.toggle("inspect-ontime", d <= 0);
-      }
-    }
-
-    if (dateInput) dateInput.addEventListener("change", recalc);
-    form.querySelectorAll("input[name^='damage_']").forEach((el) => {
-      el.addEventListener("input", recalc);
-    });
-    recalc();
-  })();
-</script>
+<script src="{% static 'assets/js/return-inspection.js' %}?v={{ static_version }}"></script>
 {% endblock %}

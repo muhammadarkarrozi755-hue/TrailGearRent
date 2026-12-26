@@ -84,48 +84,6 @@
 
   {% include "partials/footer.html" %}
 
-  <script>
-    // Dropdown kategori (desktop hover / mobile click)
-    const kategoriItem = document.getElementById("kategoriItem");
-    if (kategoriItem) {
-      kategoriItem.addEventListener("mouseenter", () => { if (window.innerWidth > 991) kategoriItem.classList.add("open"); });
-      kategoriItem.addEventListener("mouseleave", () => { if (window.innerWidth > 991) kategoriItem.classList.remove("open"); });
-      kategoriItem.querySelector(".nav-link").addEventListener("click", e => {
-        e.preventDefault();
-        kategoriItem.classList.toggle("open");
-      });
-      document.addEventListener("click", e => {
-        if (!kategoriItem.contains(e.target)) kategoriItem.classList.remove("open");
-      });
-    }
-
-    // Hamburger
-    const hamburger = document.getElementById("hamburger");
-    const mainNav = document.getElementById("mainNav");
-    hamburger.addEventListener("click", e => { e.stopPropagation(); mainNav.classList.toggle("open"); });
-    document.addEventListener("click", e => { if (!mainNav.contains(e.target)) mainNav.classList.remove("open"); });
-
-  </script>
-  <script>
-    // Dropdown menu akun (klik nama user di header)
-    (function () {
-      const item = document.getElementById("accountItem");
-      if (!item) return;
-      const toggle = document.getElementById("accountToggle");
-      toggle.addEventListener("click", e => {
-        e.preventDefault();
-        e.stopPropagation();
-        const open = item.classList.toggle("open");
-        toggle.setAttribute("aria-expanded", open ? "true" : "false");
-      });
-      document.addEventListener("click", e => {
-        if (!item.contains(e.target)) {
-          item.classList.remove("open");
-          toggle.setAttribute("aria-expanded", "false");
-        }
-      });
-    })();
-  </script>
   {% include "partials/loader.html" %}
 </body>
 </html>

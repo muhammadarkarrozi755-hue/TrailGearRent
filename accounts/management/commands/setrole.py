@@ -9,7 +9,9 @@ Contoh:
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 
-from accounts.roles import ALL_ROLES, ROLE_ADMIN, ensure_roles, primary_role, set_role
+from accounts.models import SecurityEvent
+from accounts.roles import ALL_ROLES, ROLE_ADMIN, assign_role, ensure_roles, primary_role
+from accounts.security import log_event
 
 User = get_user_model()
 
@@ -36,9 +38,14 @@ class Command(BaseCommand):
         if user is None:
             raise CommandError(f"User {username!r} tidak ditemukan.")
 
-        # set_role = assign_role + invariant privilege: is_staff mengikuti
-        # role Admin dan is_superuser dicabut saat penurunan (temuan C3).
-        set_role(user, role, exclusive=not options["add"])
+        assign_role(user, role, exclusive=not options["add"])
+        log_event(
+            None,
+            SecurityEvent.ADMIN_USER_UPDATED,
+            SecurityEvent.STATUS_SUCCESS,
+            user=user,
+            description=f"action=cli_setrole target_user={user.pk} role={role} exclusive={not options['add']}",
+        )
 
         self.stdout.write(
             self.style.SUCCESS(

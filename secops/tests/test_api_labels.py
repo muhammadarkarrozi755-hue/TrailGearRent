@@ -34,7 +34,9 @@ else:  # pragma: no cover
 class DetectionLabelTests(TestCase):
     def test_key_user_diresolusi_ke_username(self):
         U = get_user_model()
-        u = U.objects.create_user(username="kasir_uji", password="x" * 12)
+        u = U.objects.create_user(
+            username="kasir_uji", email="kasir_uji@example.com", password="x" * 12
+        )
 
         dets = api._annotate_detections([{"key": f"user#{u.pk}", "evidence": ["a", "b"]}])
 
@@ -102,7 +104,12 @@ class EventFeedLabelTests(TestCase):
     def test_events_api_menyertakan_label_aksi(self):
         U = get_user_model()
         ensure_roles()
-        admin = U.objects.create_user(username="uji_admin_label", password="x" * 12, is_staff=True)
+        admin = U.objects.create_user(
+            username="uji_admin_label",
+            email="uji_admin_label@example.com",
+            password="x" * 12,
+            is_staff=True,
+        )
         admin.groups.add(Group.objects.get(name=ROLE_ADMIN))
 
         request = RequestFactory().get("/api/secops/events?kind=audit&limit=5")
@@ -118,3 +125,60 @@ class EventFeedLabelTests(TestCase):
         self.assertEqual(event["label"], "Gagal login (kredensial salah)")
         # kode mentah tetap ada untuk filter/mesin
         self.assertEqual(event["event_type"], "LOGIN_FAILED")
+
+    def test_non_admin_api_access_denied_logged(self):
+        from accounts.models import SecurityEvent
+        from accounts.roles import ROLE_CUSTOMER, assign_role
+
+        U = get_user_model()
+        ensure_roles()
+        cust = U.objects.create_user(
+            username="cust_api_denied",
+            email="cust_api_denied@example.com",
+            password="Cust!Pass2026_9a",
+        )
+        assign_role(cust, ROLE_CUSTOMER)
+        self.client.force_login(cust)
+
+        resp = self.client.get("/api/secops/summary")
+        self.assertEqual(resp.status_code, 403)
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                user=cust,
+                event_type=SecurityEvent.ACCESS_DENIED,
+                status=SecurityEvent.STATUS_BLOCKED,
+            ).exists()
+        )
+
+    def test_api_rejects_post_with_405(self):
+        from accounts.roles import assign_role
+
+        U = get_user_model()
+        ensure_roles()
+        admin = U.objects.create_user(
+            username="admin_post_405",
+            email="admin_post_405@example.com",
+            password="Admin!Pass2026_9a",
+        )
+        assign_role(admin, ROLE_ADMIN)
+        self.client.force_login(admin)
+
+        for path in ("/api/secops/health", "/api/secops/events", "/api/secops/detections", "/api/secops/summary"):
+            self.assertEqual(self.client.post(path).status_code, 405)
+
+    def test_events_api_clamps_negative_and_zero_limit(self):
+        from accounts.roles import assign_role
+
+        U = get_user_model()
+        ensure_roles()
+        admin = U.objects.create_user(
+            username="admin_limit_clamp",
+            email="admin_limit_clamp@example.com",
+            password="Admin!Pass2026_9a",
+        )
+        assign_role(admin, ROLE_ADMIN)
+        self.client.force_login(admin)
+
+        for q in ("?limit=-5", "?limit=0", "?limit=99999"):
+            resp = self.client.get(f"/api/secops/events{q}")
+            self.assertEqual(resp.status_code, 200)

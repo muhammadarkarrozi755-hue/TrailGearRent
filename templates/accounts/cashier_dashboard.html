@@ -54,7 +54,8 @@
         <div class="account-menu" id="accountItem">
           <button class="account-toggle" id="accountToggle" type="button" aria-haspopup="true" aria-expanded="false">
             <span class="avatar-circle">{{ user.username|first|upper }}</span>
-            <span class="account-name">{{ user.username }}<span class="role-chip">{{ role|default:"Member" }}</span></span>
+            <span class="account-name">{{ user.username }}</span>
+            <span class="role-chip">{{ role|default:"Member" }}</span>
             <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           <ul class="account-dropdown" id="accountMenu">
@@ -157,7 +158,7 @@
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v3M14 20h6"/></svg>
                 Scan Pengambilan
               </button>
-              <button class="btn-xs primary" type="button" onclick="location.href='{% url 'catalog:product_list' %}'">
+              <button class="btn-xs primary" type="button" data-nav-href="{% url 'catalog:product_list' %}">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
                 Transaksi Baru
               </button>
@@ -171,7 +172,7 @@
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>
                   <span>{{ message }}</span>
                 </div>
-                <button type="button" class="msg-close" onclick="this.parentElement.remove()" aria-label="Tutup">&times;</button>
+                <button type="button" class="msg-close" data-dismiss-parent aria-label="Tutup">&times;</button>
               </div>
             {% endfor %}
           {% endif %}
@@ -303,72 +304,6 @@
   <div class="toast" id="toast"></div>
   {% include "rentals/_scan_lookup_modal.html" %}
 
-  <script>
-    // Sidebar mobile
-    (function () {
-      const t = document.getElementById("dashToggle");
-      const side = document.getElementById("dashSide");
-      const ov = document.getElementById("dashOverlay");
-      if (t && side) {
-        t.addEventListener("click", () => { side.classList.toggle("open"); if (ov) ov.classList.toggle("show"); });
-      }
-      if (ov) ov.addEventListener("click", () => { side.classList.remove("open"); ov.classList.remove("show"); });
-    })();
-
-    // Pencarian tabel
-    (function () {
-      const input = document.getElementById("tableSearch");
-      if (!input) return;
-      input.addEventListener("input", () => {
-        const q = input.value.trim().toLowerCase();
-        document.querySelectorAll("[data-search]").forEach(row => {
-          row.hidden = q !== "" && !row.dataset.search.includes(q);
-        });
-      });
-    })();
-
-    // Tab filter status
-    document.querySelectorAll("[data-filter]").forEach(tab => {
-      tab.addEventListener("click", () => {
-        const group = tab.closest(".dash-tabs") || document;
-        group.querySelectorAll("[data-filter]").forEach(t => t.classList.remove("active"));
-        tab.classList.add("active");
-        const want = tab.dataset.filter;
-        document.querySelectorAll("[data-status]").forEach(row => {
-          row.hidden = want !== "all" && row.dataset.status !== want;
-        });
-      });
-    });
-
-    // Toast sederhana
-    let toastTimer;
-    function showToast(text) {
-      const el = document.getElementById("toast");
-      if (!el) return;
-      el.textContent = text;
-      el.classList.add("show");
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
-    }
-    window.showToast = showToast;
-
-    // Dropdown akun: hover di desktop, klik di mobile
-    (function () {
-      const item = document.getElementById("accountItem");
-      if (!item) return;
-      const toggle = document.getElementById("accountToggle");
-      const open = () => { item.classList.add("open"); toggle.setAttribute("aria-expanded", "true"); };
-      const close = () => { item.classList.remove("open"); toggle.setAttribute("aria-expanded", "false"); };
-      item.addEventListener("mouseenter", () => { if (window.innerWidth > 991) open(); });
-      item.addEventListener("mouseleave", () => { if (window.innerWidth > 991) close(); });
-      toggle.addEventListener("click", e => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (window.innerWidth <= 991) item.classList.contains("open") ? close() : open();
-      });
-      document.addEventListener("click", e => { if (!item.contains(e.target)) close(); });
-    })();
-  </script>
   {% include "partials/loader.html" %}
 </body>
 </html>

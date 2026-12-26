@@ -7,13 +7,14 @@ from datetime import date
 from django import forms
 
 from .models import RentalOrder
+from .services import MAX_DAMAGE_FEE
 from .validators import validate_payment_proof
 
 NIK_RE = re.compile(r"^\d{16}$")
 
 
 class CheckoutForm(forms.ModelForm):
-    """Form identitas penyewa saat checkout."""
+    """Form identitas penyewa saat checkout (jadwal diturunkan mutlak dari keranjang)."""
 
     class Meta:
         model = RentalOrder
@@ -22,8 +23,6 @@ class CheckoutForm(forms.ModelForm):
             "phone_number",
             "id_card_type",
             "id_card_number",
-            "pickup_plan_date",
-            "return_plan_date",
             "payment_method",
             "notes",
         ]
@@ -43,8 +42,6 @@ class CheckoutForm(forms.ModelForm):
                     "autocomplete": "off",
                 }
             ),
-            "pickup_plan_date": forms.DateInput(attrs={"type": "date"}),
-            "return_plan_date": forms.DateInput(attrs={"type": "date"}),
             "notes": forms.Textarea(
                 attrs={"rows": 3, "placeholder": "Catatan tambahan (opsional)"}
             ),
@@ -95,43 +92,6 @@ class CheckoutForm(forms.ModelForm):
                 "Nomor identitas harus tepat 16 digit angka (NIK KTP), tanpa huruf atau spasi."
             )
         return number
-
-    def clean_pickup_plan_date(self):
-        pickup = self.cleaned_data.get("pickup_plan_date")
-        if pickup and pickup < date.today():
-            raise forms.ValidationError("Tanggal ambil tidak boleh di masa lalu.")
-        return pickup
-
-    def clean(self):
-        cleaned = super().clean()
-        pickup = cleaned.get("pickup_plan_date")
-        ret = cleaned.get("return_plan_date")
-
-        if pickup and ret:
-            if ret <= pickup:
-                self.add_error(
-                    "return_plan_date",
-                    "Tanggal kembali harus setelah tanggal ambil.",
-                )
-
-        if self.cart is not None and pickup and ret:
-            items = list(self.cart.items.select_related("product"))
-            if items:
-                earliest_start = min(item.start_date for item in items)
-                latest_return = max(item.return_date for item in items)
-                if pickup > earliest_start:
-                    self.add_error(
-                        "pickup_plan_date",
-                        "Tanggal ambil tidak boleh melewati jadwal item di "
-                        f"keranjang ({earliest_start:%d-%m-%Y}).",
-                    )
-                if ret < latest_return:
-                    self.add_error(
-                        "return_plan_date",
-                        "Tanggal kembali minimal "
-                        f"{latest_return:%d-%m-%Y} sesuai durasi sewa.",
-                    )
-        return cleaned
 
 
 class PaymentProofUploadForm(forms.ModelForm):
@@ -240,6 +200,7 @@ class ReturnInspectionForm(forms.Form):
             self.fields[f"damage_{item.pk}"] = forms.IntegerField(
                 label=f"Biaya kerusakan {item.product.name}",
                 min_value=0,
+                max_value=MAX_DAMAGE_FEE,
                 initial=0,
                 required=False,
             )

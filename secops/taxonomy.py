@@ -70,6 +70,7 @@ EVENT_TAXONOMY: dict[str, tuple[str, str]] = {
     "ADMIN_USER_UPDATED": (CAT_ADMIN, HIGH),
     "ADMIN_SECURITY_OVERRIDE": (CAT_ADMIN, CRITICAL),
     "ADMIN_CATALOG_UPDATED": (CAT_ADMIN, INFO),
+    "SECURITY_CONSOLE_VIEWED": (CAT_ADMIN, INFO),
     # Dari telemetri HTTP (secops_requestevent): netral, bukan tuduhan
     "HTTP_2XX": (CAT_HTTP, INFO),
     "HTTP_3XX": (CAT_HTTP, INFO),

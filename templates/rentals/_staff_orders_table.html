@@ -62,7 +62,8 @@
             </form>
             {% if order.has_payment_proof %}
             <form method="post" action="{% url 'rentals:staff_reject_proof' order.order_code %}"
-                  onsubmit="var r = prompt('Alasan penolakan bukti pembayaran untuk {{ order.order_code }}:', 'Bukti transfer kurang jelas / nominal belum sesuai'); if (r === null) return false; this.querySelector('[name=reason]').value = r; return true;">
+                  data-prompt-reason="Alasan penolakan bukti pembayaran untuk {{ order.order_code }}:"
+                  data-prompt-default="Bukti transfer kurang jelas / nominal belum sesuai">
               {% csrf_token %}
               <input type="hidden" name="next" value="{{ request.get_full_path }}">
               <input type="hidden" name="reason" value="">
@@ -89,7 +90,7 @@
             {% endif %}
             {% if order.can_cancel %}
             <form method="post" action="{% url 'rentals:staff_order_action' order.order_code 'cancel' %}"
-                  onsubmit="return confirm('Batalkan pesanan {{ order.order_code }}? Stok akan dikembalikan bila sudah dikurangi.');">
+                  data-confirm="Batalkan pesanan {{ order.order_code }}? Stok akan dikembalikan bila sudah dikurangi.">
               {% csrf_token %}
               <input type="hidden" name="next" value="{{ request.get_full_path }}">
               <button type="submit" class="rt-action cancel">Batalkan</button>

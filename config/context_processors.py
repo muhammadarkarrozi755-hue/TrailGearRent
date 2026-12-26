@@ -1,5 +1,7 @@
 """Context processor global untuk informasi kontak & lokasi resmi TrailGear Rent."""
 
+from django.conf import settings
+
 from .site_info import (
     STORE_ADDRESS,
     STORE_EMAIL,
@@ -13,8 +15,9 @@ from .site_info import (
 
 
 def site_info(request):
-    """Suntikkan variabel `site_info` ke seluruh template Django."""
+    """Suntikkan variabel `site_info` & `static_version` ke seluruh template Django."""
     return {
+        "static_version": settings.STATIC_ASSET_VERSION,
         "site_info": {
             "whatsapp_number": WHATSAPP_NUMBER,
             "whatsapp_display": WHATSAPP_DISPLAY,

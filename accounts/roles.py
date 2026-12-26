@@ -13,6 +13,7 @@ dengan prioritas Admin > Cashier > Customer.
 """
 
 from django.contrib.auth.models import Group
+from django.db.models import Q
 
 ROLE_CUSTOMER = "Customer"
 ROLE_CASHIER = "Cashier"
@@ -23,15 +24,44 @@ ALL_ROLES = (ROLE_CUSTOMER, ROLE_CASHIER, ROLE_ADMIN)
 # Prioritas saat user punya lebih dari satu group.
 _ROLE_PRIORITY = {ROLE_ADMIN: 0, ROLE_CASHIER: 1, ROLE_CUSTOMER: 2}
 
+# Whitelist least-privilege untuk group Admin di Django Admin (AUD-C02).
+# Tidak menyertakan auth (group/permission), delete_user, maupun mutasi log audit.
+ADMIN_ALLOWED_PERMISSIONS = (
+    ("accounts", "view_user"),
+    ("accounts", "add_user"),
+    ("accounts", "change_user"),
+    ("accounts", "view_securityevent"),
+    ("catalog", "view_category"),
+    ("catalog", "add_category"),
+    ("catalog", "change_category"),
+    ("catalog", "view_product"),
+    ("catalog", "add_product"),
+    ("catalog", "change_product"),
+    ("catalog", "view_inventorylog"),
+    ("rentals", "view_rentalorder"),
+    ("rentals", "add_rentalorder"),
+    ("rentals", "change_rentalorder"),
+    ("rentals", "view_rentalorderitem"),
+    ("rentals", "add_rentalorderitem"),
+    ("rentals", "change_rentalorderitem"),
+    ("rentals", "view_cart"),
+    ("rentals", "add_cart"),
+    ("rentals", "change_cart"),
+    ("rentals", "view_cartitem"),
+    ("rentals", "add_cartitem"),
+    ("rentals", "change_cartitem"),
+)
+
 
 def _sync_admin_group_permissions(admin_group):
-    """Berikan permission model utama ke group Admin agar /admin/ tidak 403."""
+    """Berikan permission least-privilege ke group Admin (tanpa auth/delete/audit write)."""
     try:
         from django.contrib.auth.models import Permission
 
-        perms = Permission.objects.filter(
-            content_type__app_label__in=["accounts", "catalog", "rentals", "auth"]
-        )
+        perm_q = Q()
+        for app_label, codename in ADMIN_ALLOWED_PERMISSIONS:
+            perm_q |= Q(content_type__app_label=app_label, codename=codename)
+        perms = Permission.objects.filter(perm_q)
         if perms.exists():
             admin_group.permissions.set(perms)
     except Exception:
@@ -99,14 +129,13 @@ def has_role(user, *roles):
 
 
 def assign_role(user, role_name, exclusive=True):
-    """Set role utama user.
-
-    exclusive=True  -> role lain dicabut (default: satu user satu role)
-    exclusive=False -> role ditambahkan tanpa mencabut role lain
-    """
+    """Set role utama user, kelola is_staff, & cabut sesi saat demosi privilege (AUD-M05/M06)."""
     if role_name not in ALL_ROLES:
         raise ValueError(f"Role tidak dikenal: {role_name!r}")
 
+    was_admin = user.groups.filter(name=ROLE_ADMIN).exists()
+    was_cashier = user.groups.filter(name=ROLE_CASHIER).exists()
+    had_staff = bool(user.is_staff)
     group, _ = Group.objects.get_or_create(name=role_name)
     if exclusive:
         user.groups.remove(*Group.objects.filter(name__in=ALL_ROLES).exclude(pk=group.pk))
@@ -116,4 +145,15 @@ def assign_role(user, role_name, exclusive=True):
         if not user.is_staff:
             user.is_staff = True
             user.save(update_fields=["is_staff"])
+    elif exclusive and not user.is_superuser:
+        changed = []
+        if user.is_staff:
+            user.is_staff = False
+            changed.append("is_staff")
+        is_demotion = was_admin or had_staff or (was_cashier and role_name == ROLE_CUSTOMER)
+        if is_demotion and hasattr(user, "rotate_session_nonce"):
+            user.rotate_session_nonce(save=False)
+            changed.append("session_nonce")
+        if changed:
+            user.save(update_fields=changed)
     return group

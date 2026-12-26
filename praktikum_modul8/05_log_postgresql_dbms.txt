@@ -78,20 +78,20 @@ EntryType     : Information
 Message       : 2026-11-26 00:41:43.359 +07 [10808] tg_user@TrailGear_auth 127.0.0.1(64029) LOG:  statement: SELECT "dj
                 ango_session"."session_key", "django_session"."session_data", "django_session"."expire_date" FROM "djan
                 go_session" WHERE ("django_session"."expire_date" > '2026-11-25 17:41:43.358603+00:00'::timestamptz AND
-                 "django_session"."session_key" = '3uec8yr9v4vehrt1e9y9ocbsa16m23ir') LIMIT 21
+                 "django_session"."session_key" = '<REDACTED_SESSION_KEY>') LIMIT 21
                 
 
 TimeGenerated : 26/11/2026 00.41.43
 EntryType     : Information
 Message       : 2026-11-26 00:41:43.356 +07 [10808] tg_user@TrailGear_auth 127.0.0.1(64029) LOG:  statement: DELETE FRO
-                M "django_session" WHERE "django_session"."session_key" IN ('3uec8yr9v4vehrt1e9y9ocbsa16m23ir')
+                M "django_session" WHERE "django_session"."session_key" IN ('<REDACTED_SESSION_KEY>')
                 
 
 TimeGenerated : 26/11/2026 00.41.43
 EntryType     : Information
 Message       : 2026-11-26 00:41:43.354 +07 [10808] tg_user@TrailGear_auth 127.0.0.1(64029) LOG:  statement: SELECT "dj
                 ango_session"."session_key", "django_session"."session_data", "django_session"."expire_date" FROM "djan
-                go_session" WHERE "django_session"."session_key" = '3uec8yr9v4vehrt1e9y9ocbsa16m23ir' LIMIT 21
+                go_session" WHERE "django_session"."session_key" = '<REDACTED_SESSION_KEY>' LIMIT 21
                 
 
 TimeGenerated : 26/11/2026 00.41.43
@@ -118,7 +118,7 @@ EntryType     : Information
 Message       : 2026-11-26 00:41:43.348 +07 [10808] tg_user@TrailGear_auth 127.0.0.1(64029) LOG:  statement: SELECT "dj
                 ango_session"."session_key", "django_session"."session_data", "django_session"."expire_date" FROM "djan
                 go_session" WHERE ("django_session"."expire_date" > '2026-11-25 17:41:43.347636+00:00'::timestamptz AND
-                 "django_session"."session_key" = '3uec8yr9v4vehrt1e9y9ocbsa16m23ir') LIMIT 21
+                 "django_session"."session_key" = '<REDACTED_SESSION_KEY>') LIMIT 21
                 
 
 TimeGenerated : 26/11/2026 00.41.43
@@ -135,8 +135,7 @@ TimeGenerated : 26/11/2026 00.41.43
 EntryType     : Information
 Message       : 2026-11-26 00:41:43.328 +07 [10808] tg_user@TrailGear_auth 127.0.0.1(64029) LOG:  statement: SELECT "re
                 ntals_cart"."id", "rentals_cart"."user_id", "rentals_cart"."session_key", "rentals_cart"."created_at", 
-                "rentals_cart"."updated_at" FROM "rentals_cart" WHERE ("rentals_cart"."session_key" = '3uec8yr9v4vehrt1
-                e9y9ocbsa16m23ir' AND "rentals_cart"."user_id" IS NULL) ORDER BY "rentals_cart"."updated_at" DESC LIMIT
+                "rentals_cart"."updated_at" FROM "rentals_cart" WHERE ("rentals_cart"."session_key" = '<REDACTED_SESSION_KEY>' AND "rentals_cart"."user_id" IS NULL) ORDER BY "rentals_cart"."updated_at" DESC LIMIT
                  1
                 
 
@@ -191,15 +190,14 @@ EntryType     : Information
 Message       : 2026-11-26 00:41:43.311 +07 [10808] tg_user@TrailGear_auth 127.0.0.1(64029) LOG:  statement: SELECT "dj
                 ango_session"."session_key", "django_session"."session_data", "django_session"."expire_date" FROM "djan
                 go_session" WHERE ("django_session"."expire_date" > '2026-11-25 17:41:43.310435+00:00'::timestamptz AND
-                 "django_session"."session_key" = '3uec8yr9v4vehrt1e9y9ocbsa16m23ir') LIMIT 21
+                 "django_session"."session_key" = '<REDACTED_SESSION_KEY>') LIMIT 21
                 
 
 TimeGenerated : 26/11/2026 00.41.43
 EntryType     : Information
 Message       : 2026-11-26 00:41:43.308 +07 [10808] tg_user@TrailGear_auth 127.0.0.1(64029) LOG:  statement: SELECT "re
                 ntals_cart"."id", "rentals_cart"."user_id", "rentals_cart"."session_key", "rentals_cart"."created_at", 
-                "rentals_cart"."updated_at" FROM "rentals_cart" WHERE ("rentals_cart"."session_key" = '3uec8yr9v4vehrt1
-                e9y9ocbsa16m23ir' AND "rentals_cart"."user_id" IS NULL) ORDER BY "rentals_cart"."updated_at" DESC LIMIT
+                "rentals_cart"."updated_at" FROM "rentals_cart" WHERE ("rentals_cart"."session_key" = '<REDACTED_SESSION_KEY>' AND "rentals_cart"."user_id" IS NULL) ORDER BY "rentals_cart"."updated_at" DESC LIMIT
                  1
                 
 
@@ -257,7 +255,7 @@ EntryType     : Information
 Message       : 2026-11-26 00:41:43.290 +07 [10808] tg_user@TrailGear_auth 127.0.0.1(64029) LOG:  statement: SELECT "dj
                 ango_session"."session_key", "django_session"."session_data", "django_session"."expire_date" FROM "djan
                 go_session" WHERE ("django_session"."expire_date" > '2026-11-25 17:41:43.287405+00:00'::timestamptz AND
-                 "django_session"."session_key" = '3uec8yr9v4vehrt1e9y9ocbsa16m23ir') LIMIT 21
+                 "django_session"."session_key" = '<REDACTED_SESSION_KEY>') LIMIT 21
                 
 
 TimeGenerated : 26/11/2026 00.41.43

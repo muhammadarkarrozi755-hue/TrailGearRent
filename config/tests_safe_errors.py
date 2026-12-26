@@ -1,4 +1,4 @@
-"""Test patch H-01 & H-02 (pentest 2026-12-22).
+"""Test patch H-01 & H-02 (halaman error aman & backpressure koneksi DB).
 
 H-01: exception apa pun -> halaman error aman; tidak ada bocoran settings,
       env, path absolut, atau traceback di body respons.
@@ -7,14 +7,17 @@ H-02: DB tak tersedia -> 503 + Retry-After (bukan 500); kelebihan beban
 """
 
 import threading
-import unittest.mock as mock
 
-from django.db.utils import OperationalError
+from django.db.utils import InterfaceError, OperationalError
 from django.http import Http404, HttpResponse
-from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.test import Client, RequestFactory, SimpleTestCase, override_settings
 from django.urls import path
 
-from config.middleware import ConcurrencyGuardMiddleware, SafeErrorMiddleware
+from config.middleware import (
+    ConcurrencyGuardMiddleware,
+    SafeErrorMiddleware,
+    _dev_close_connections,
+)
 
 SECRET_DB_DETAIL = (
     'connection to server at "127.0.0.1", port 5432 failed: '
@@ -30,14 +33,15 @@ def _db_down(request):
     raise OperationalError(SECRET_DB_DETAIL)
 
 
+def _db_interface_error(request):
+    raise InterfaceError("connection already closed")
+
+
 def _not_found(request):
     raise Http404("nope")
 
 
-# URLconf uji: rute pemicu error + seluruh rute asli, sehingga middleware
-# lain (mis. PasswordExpiryMiddleware yang memanggil reverse("accounts:..."))
-# tetap bisa dimuat.
-from config.urls import urlpatterns as _real_urlpatterns  # noqa: E402
+from config.urls import handler404, handler500, urlpatterns as _real_urlpatterns  # noqa: E402,F401
 
 urlpatterns = [
     path("__boom__/", _boom),
@@ -53,7 +57,6 @@ class SafeErrorMiddlewareTests(SimpleTestCase):
     def setUp(self):
         self.factory = RequestFactory()
 
-    # -- H-01: exception bisnis -> 500 generik, tanpa bocoran -------------
     def test_unhandled_exception_returns_generic_500(self):
         with override_settings(SAFE_ERRORS_TESTING=True):
             mw = SafeErrorMiddleware(lambda req: _boom(req))
@@ -73,7 +76,6 @@ class SafeErrorMiddlewareTests(SimpleTestCase):
         self.assertEqual(resp["Cache-Control"], "no-store")
         self.assertTrue(resp.get("X-Error-Reference"))
 
-    # -- H-02: DB mati -> 503 + Retry-After --------------------------------
     def test_db_operational_error_returns_503_with_retry_after(self):
         with override_settings(SAFE_ERRORS_TESTING=True):
             mw = SafeErrorMiddleware(lambda req: _db_down(req))
@@ -85,7 +87,16 @@ class SafeErrorMiddlewareTests(SimpleTestCase):
         for leak in ("tg_user", "too many connections", "5432", "127.0.0.1"):
             self.assertNotIn(leak, body)
 
-    # -- H-01: 404 aman (tanpa URLconf/settings) --------------------------
+    def test_db_interface_error_returns_503_with_no_store(self):
+        with override_settings(SAFE_ERRORS_TESTING=True):
+            mw = SafeErrorMiddleware(lambda req: _db_interface_error(req))
+            resp = mw(self.factory.get("/products/"))
+        self.assertEqual(resp.status_code, 503)
+        self.assertEqual(resp["Retry-After"], "30")
+        self.assertEqual(resp["Cache-Control"], "no-store")
+        self.assertTrue(resp.get("X-Error-Reference"))
+        self.assertNotIn(b"connection already closed", resp.content)
+
     def test_404_renders_safe_template(self):
         with override_settings(SAFE_ERRORS_TESTING=True):
             mw = SafeErrorMiddleware(lambda req: _not_found(req))
@@ -96,31 +107,61 @@ class SafeErrorMiddlewareTests(SimpleTestCase):
         for leak in ("Using the URLconf", "URLconf", "settings"):
             self.assertNotIn(leak, body)
 
-    # -- Perilaku lama (hanya debug sadar) --------------------------------
     def test_tech_errors_flag_reraises_exception(self):
         with override_settings(SAFE_ERRORS_TESTING=False, TECH_ERRORS=True):
             mw = SafeErrorMiddleware(lambda req: _boom(req))
-        with self.assertRaises(RuntimeError):
-            mw(self.factory.get("/boom/"))
+            with self.assertRaises(RuntimeError):
+                mw(self.factory.get("/boom/"))
+
+    def test_testing_flag_skips_dev_connection_close(self):
+        with override_settings(TESTING=True, DEBUG=True):
+            # Harus no-op tanpa error saat test suite berjalan.
+            _dev_close_connections()
+
 
 class SafeErrorIntegrationTests(SimpleTestCase):
     """Integrasi lewat URLconf nyata: middleware terpasang di rantai."""
 
     def test_middleware_active_for_real_view(self):
-        from django.test import Client
-
-        # raise_request_exception=False: test client tidak boleh melempar
-        # ulang exception yang sengaja ditelan middleware (exc_info tetap
-        # direkam lewat sinyal got_request_exception).
         client = Client(raise_request_exception=False)
         with override_settings(
-            ROOT_URLCONF=__name__, SAFE_ERRORS_TESTING=True
+            ROOT_URLCONF=__name__,
+            SAFE_ERRORS_TESTING=True,
+            DEBUG_PROPAGATE_EXCEPTIONS=True,
         ):
             resp = client.get("/__boom__/")
         self.assertEqual(resp.status_code, 500)
         self.assertNotIn(b"Traceback", resp.content)
         self.assertNotIn(b"tg_vm", resp.content)
         self.assertIn(b"Terjadi gangguan pada server", resp.content)
+
+    def test_testing_exception_does_not_poison_next_client_request(self):
+        client = Client()
+        with override_settings(ROOT_URLCONF=__name__):
+            with self.assertRaises(RuntimeError):
+                client.get("/__boom__/")
+            resp_next = client.get("/tidak-ada-sama-sekali/")
+        self.assertEqual(resp_next.status_code, 404)
+
+    def test_error_and_503_responses_include_security_and_csp_headers(self):
+        client = Client(raise_request_exception=False)
+        with override_settings(ROOT_URLCONF=__name__, ALLOWED_HOSTS=["testserver"], DEBUG=False):
+            r500 = client.get("/__boom__/")
+            r503 = client.get("/__dbdown__/")
+        with override_settings(ROOT_URLCONF=__name__, ALLOWED_HOSTS=["testserver"], DEBUG=True):
+            r404 = client.get("/tidak-ada-sama-sekali/")
+
+        for resp in (r500, r503, r404):
+            self.assertIn("Content-Security-Policy", resp.headers)
+            self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(resp.headers.get("Referrer-Policy"), "same-origin")
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+            self.assertTrue(resp.headers.get("X-Error-Reference"))
+        self.assertEqual(r500.status_code, 500)
+        self.assertEqual(r503.status_code, 503)
+        self.assertEqual(r503.headers.get("Retry-After"), "30")
+        self.assertEqual(r404.status_code, 404)
 
     def test_route_missing_returns_safe_404_not_debug(self):
         with override_settings(SAFE_ERRORS_TESTING=True):
@@ -129,10 +170,7 @@ class SafeErrorIntegrationTests(SimpleTestCase):
         self.assertNotIn(b"Using the URLconf", resp.content)
 
     def test_debug_404_page_replaced_by_safe_template(self):
-        """Halaman teknis 404 versi DEBUG (yang memuat daftar seluruh
-        pola URL) harus diganti template aman walau DEBUG=True."""
-        from django.test import Client
-
+        """Halaman teknis 404 versi DEBUG harus diganti template aman walau DEBUG=True."""
         client = Client(raise_request_exception=False)
         with override_settings(DEBUG=True, ROOT_URLCONF=__name__):
             resp = client.get("/tidak-ada-sama-sekali/")
@@ -192,6 +230,5 @@ class ConcurrencyGuardTests(SimpleTestCase):
         for _ in range(5):
             with self.assertRaises(RuntimeError):
                 mw(self.factory.get("/err/"))
-        # Slot tidak boleh bocor; kalau bocor, request berikutnya 503.
         mw2 = ConcurrencyGuardMiddleware(lambda req: HttpResponse("ok"))
         self.assertEqual(mw2(self.factory.get("/x/")).status_code, 200)

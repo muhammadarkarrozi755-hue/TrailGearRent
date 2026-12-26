@@ -45,10 +45,17 @@
   }
 
   function safeRelativeUrl(candidate, fallback) {
-    if (typeof candidate === "string" && /^\/(?!\/)/.test(candidate)) {
-      return candidate;
+    if (typeof candidate !== "string" || !/^\/(?![/\\])/.test(candidate) || candidate.includes("\\")) {
+      return fallback;
     }
-    return fallback;
+    try {
+      var parsed = new URL(candidate, window.location.origin);
+      return parsed.origin === window.location.origin
+        ? parsed.pathname + parsed.search + parsed.hash
+        : fallback;
+    } catch (err) {
+      return fallback;
+    }
   }
 
   function showToast(message, options) {

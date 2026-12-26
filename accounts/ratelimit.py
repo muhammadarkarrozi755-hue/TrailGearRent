@@ -1,96 +1,68 @@
 """Rate limiting sederhana berbasis Django cache (tanpa layanan eksternal).
 
-Sifat: sementara (sliding window kasar), BUKAN permanent IP ban.
-Counter disimpan di cache; saat TTL habis, hitungan kembali nol.
-
-Konfigurasi (settings.py):
-- RATE_LIMIT_REGISTER_ATTEMPTS / RATE_LIMIT_REGISTER_WINDOW
-- RATE_LIMIT_LOGIN_ATTEMPTS    / RATE_LIMIT_LOGIN_WINDOW
-
-CACHES di settings memakai DatabaseCache (bawaan Django) agar counter dibagi
-lintas proses: dengan N worker, batas efektif tetap N (bukan N x lipat) seperti
-pada FileBasedCache yang lokal-per-proses. Lihat catatan di settings.py.
+Sifat: sementara (fixed window dengan preservasi sisa TTL), BUKAN permanent IP ban.
+Counter disimpan sebagai ``{"c": int, "exp": float}`` di cache sehingga pembaruan
+counter selalu mempertahankan sisa TTL window (bukan timeout default 300s Django).
+Reset per-IP maupun global memakai epoch key O(1) tanpa ``cache.clear()`` atau
+iterasi seluruh tabel user.
 """
 
 import hashlib
 import ipaddress
+import math
+import threading
 import time
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import connection, transaction
+
+EPOCH_TTL_SECONDS = 86400 * 30
+GLOBAL_EPOCH_KEY = "rl:epoch:all"
+IP_EPOCH_PREFIX = "rl:epoch:ip:"
+
+_BUMP_LOCK = threading.Lock()
 
 
-def _parse_ip(value):
-    """``ip_address`` yang tidak pernah melempar — None bila tidak valid."""
-    if not value:
+def _valid_ip(raw):
+    """Validasi dan normalisasi alamat IPv4/IPv6; kembalikan None jika tidak valid."""
+    candidate = (raw or "").strip()
+    if not candidate:
         return None
     try:
-        return ipaddress.ip_address(str(value).strip())
+        return str(ipaddress.ip_address(candidate))
     except ValueError:
         return None
 
 
-def _trusted_networks():
-    """Jaringan proxy tepercaya dari settings (sudah divalidasi saat startup)."""
-    return getattr(settings, "TRUSTED_PROXY_IPS", ()) or ()
-
-
-def _in_networks(ip_obj, networks):
-    for net in networks:
-        if ip_obj.version != net.version:
-            continue
-        if ip_obj in net:
-            return True
-    return False
-
-
 def client_ip(request):
-    """Ambil IP klien, dengan allowlist proxy tepercaya (temuan T3 & T4).
+    """Ambil IP klien secara aman (mendukung 1 hop Nginx maupun 2 hop Load Balancer).
 
-    Masalah sebelumnya: hanya ``REMOTE_ADDR`` dipakai. Di belakang nginx/LB
-    SEMUA request datang dari 127.0.0.1, sehingga rate limit per-IP menjadi
-    rate limit global — satu penyerang bisa menghabiskan jatah 5 percobaan
-    login untuk seluruh pengguna (DoS terkunci), dan jejak IP di SecurityEvent
-    tidak berguna.
-
-    Sekarang ``X-Forwarded-For`` HANYA dibaca bila koneksi datang dari
-    jaringan di ``settings.TRUSTED_PROXY_IPS``. Dari header itu diambil hop
-    paling KANAN yang bukan proxy: entri di kiri mudah dipalsukan klien,
-    sedangkan proxy kita menambahkan IP asli di kanan.
-
-    Tanpa proxy tepercaya (default), perilakunya sama seperti dulu:
-    ``REMOTE_ADDR`` apa adanya.
+    Header X-Real-IP / X-Forwarded-For HANYA dipercaya apabila REMOTE_ADDR
+    terdaftar di settings.TRUSTED_PROXY_IPS. Selain itu (koneksi langsung atau
+    proxy tak tepercaya), header proxy diabaikan total untuk mencegah IP spoofing.
     """
-    remote = _parse_ip(request.META.get("REMOTE_ADDR"))
-    if remote is None:
-        # Nilai pengganti untuk klien tanpa REMOTE_ADDR valid, bukan alamat bind.
-        return "0.0.0.0"  # nosec B104
+    remote_addr = _valid_ip(request.META.get("REMOTE_ADDR")) or "0.0.0.0"  # nosec B104
+    trusted_raw = getattr(settings, "TRUSTED_PROXY_IPS", set()) or set()
+    trusted = {ip for ip in (_valid_ip(t) for t in trusted_raw) if ip}
 
-    networks = _trusted_networks()
-    if not networks or not _in_networks(remote, networks):
-        return str(remote)
+    if trusted and remote_addr in trusted:
+        # 1. Jika X-Forwarded-For tersedia, pindai dari kanan ke kiri dan lewati
+        #    semua IP trusted proxy (aman untuk multi-hop: Client -> LB -> Web -> Django).
+        xff = (request.META.get("HTTP_X_FORWARDED_FOR") or "").strip()
+        if xff:
+            parts = [ip for ip in (_valid_ip(p) for p in xff.split(",")) if ip]
+            for ip in reversed(parts):
+                if ip not in trusted:
+                    return ip
+            if parts:
+                return parts[0]
 
-    chain = [
-        hop.strip()
-        for hop in (request.META.get("HTTP_X_FORWARDED_FOR") or "").split(",")
-        if hop.strip()
-    ]
-    for hop in reversed(chain):
-        parsed = _parse_ip(hop)
-        if parsed is None:
-            # Entri rusak: jangan menebak, jangan percaya sisa rantai.
-            break
-        if _in_networks(parsed, networks):
-            continue
-        return str(parsed)
+        # 2. Fallback ke X-Real-IP (di-set langsung oleh Nginx dengan $remote_addr).
+        real_ip = _valid_ip(request.META.get("HTTP_X_REAL_IP"))
+        if real_ip:
+            return real_ip
 
-    # X-Forwarded-For kosong atau seluruh hop adalah proxy kita sendiri.
-    real_ip = _parse_ip(request.META.get("HTTP_X_REAL_IP"))
-    if real_ip is not None:
-        return str(real_ip)
-
-    return str(remote)
+    return remote_addr
 
 
 def identity_hash(identifier):
@@ -98,254 +70,187 @@ def identity_hash(identifier):
     return hashlib.sha256(identifier.strip().lower().encode("utf-8")).hexdigest()[:16]
 
 
-def generation() -> int:
-    """Generasi namespace kunci rate-limit.
+def _get_epoch(epoch_key: str) -> int:
+    try:
+        return int(cache.get(epoch_key) or 0)
+    except (TypeError, ValueError):
+        return 0
 
-    ``reset_all()`` menaikkan generasi sehingga seluruh kunci lama tak lagi
-    terbaca (dan kedaluwarsa sendiri lewat TTL) — tanpa ``cache.clear()``.
-    """
-    return int(cache.get("rl:gen", 0) or 0)
+
+def _global_epoch() -> int:
+    return _get_epoch(GLOBAL_EPOCH_KEY)
+
+
+def _ip_epoch_key(ip: str) -> str:
+    return f"{IP_EPOCH_PREFIX}{ip}"
+
+
+def _ip_epoch(ip: str) -> int:
+    return _get_epoch(_ip_epoch_key(ip))
 
 
 def register_key(ip):
-    return f"rl:g{generation()}:register:{ip}"
+    return f"rl:register:{_global_epoch()}:{_ip_epoch(ip)}:{ip}"
+
+
+def login_ip_key(ip):
+    return f"rl:login:ip:{_global_epoch()}:{_ip_epoch(ip)}:{ip}"
+
+
+def login_id_key(ip, identifier):
+    return f"rl:login:id:{_global_epoch()}:{_ip_epoch(ip)}:{ip}:{identity_hash(identifier)}"
+
+
+def login_user_key(user_pk):
+    return f"rl:login:uid:{_global_epoch()}:{user_pk}"
+
+
+def password_change_user_key(user_pk):
+    return f"rl:pwchange:uid:{_global_epoch()}:{user_pk}"
+
+
+def password_change_ip_key(ip):
+    return f"rl:pwchange:ip:{_global_epoch()}:{_ip_epoch(ip)}:{ip}"
+
+
+def upload_proof_user_key(user_pk):
+    return f"rl:upload:uid:{_global_epoch()}:{user_pk}"
+
+
+def upload_proof_ip_key(ip):
+    return f"rl:upload:ip:{_global_epoch()}:{_ip_epoch(ip)}:{ip}"
 
 
 def login_keys(ip, identifier):
-    g = generation()
-    keys = [f"rl:g{g}:login:ip:{ip}"]
+    keys = [login_ip_key(ip)]
     if identifier:
-        keys.append(f"rl:g{g}:login:id:{ip}:{identity_hash(identifier)}")
+        keys.append(login_id_key(ip, identifier))
     return keys
 
 
-def _prune(stamps, window, now):
-    """Buang timestamp yang sudah keluar dari jendela."""
-    batas = now - window
-    return [t for t in stamps if t > batas]
-
-
-def attempt_count(key, window=None):
-    """Jumlah percobaan pada kunci ini.
-
-    Dengan ``window`` diisi, hanya timestamp di dalam jendela yang dihitung
-    (sliding window). Tanpa ``window``, seluruh timestamp dihitung — dipakai
-    untuk laporan status, bukan untuk keputusan blokir.
-    """
-    raw = cache.get(key)
-    if not raw:
+def attempt_count(key):
+    val = cache.get(key)
+    if val is None:
         return 0
-    if isinstance(raw, int):
-        # kompatibilitas nilai lama (fixed window)
-        return raw
-    stamps = [float(t) for t in raw]
-    if window is None:
-        return len(stamps)
-    return len(_prune(stamps, window, time.time()))
+    if isinstance(val, dict):
+        if float(val.get("exp", 0)) <= time.time():
+            return 0
+        return int(val.get("c", 0) or 0)
+    return int(val or 0)
 
 
-class _KeyLock:
-    """Mutex per-kunci berbasis PostgreSQL advisory lock (tanpa paket luar).
-
-    ``cache.incr()`` pada backend file/database bukan operasi atomik sejati
-    (get lalu set), sehingga dua request paralel bisa saling menimpa dan
-    hitungan jadi lebih rendah dari seharusnya — artinya rate limit bisa
-    dilewati dengan request bersamaan.
-
-    Versi sebelumnya memakai file lock (fcntl), yang benar hanya untuk SATU
-    proses: kunci tersebut tidak menyeberangi worker gunicorn maupun host.
-    Advisory lock PostgreSQL bersifat lintas-koneksi dan lintas-proses.
-
-    Dipakai bersama ``transaction.atomic()`` sehingga ``pg_advisory_xact_lock``
-    otomatis dilepas saat transaksi selesai — tidak ada lock yatim kalau worker
-    mati di tengah jalan.
-    """
-
-    def __init__(self, key, timeout=5.0):
-        # Advisory lock butuh bigint; 8 byte pertama SHA-256 cukup unik.
-        digest = hashlib.sha256(key.encode("utf-8")).digest()[:8]
-        self.ident = int.from_bytes(digest, "big", signed=True)
-        self.timeout_ms = max(1, int(timeout * 1000))
-        self.acquired = False
-
-    def __enter__(self):
-        with connection.cursor() as cur:
-            # Set local: batas waktu tunggu, bukan batas kepemilikan.
-            cur.execute("SET LOCAL lock_timeout = %s", [f"{self.timeout_ms}ms"])
-            try:
-                cur.execute("SELECT pg_advisory_xact_lock(%s)", [self.ident])
-                self.acquired = True
-            except Exception:
-                # Habis waktu tunggu: lanjut tanpa lock (fail-open) supaya
-                # pemakaian login tidak pernah macet gara-gara rate limit.
-                self.acquired = False
-        return self
-
-    def __exit__(self, *exc):
-        # Lock transaksi dilepas otomatis oleh PostgreSQL saat COMMIT/ROLLBACK;
-        # tidak ada yang perlu dibersihkan di sisi Python.
-        return False
+def is_blocked(key, limit):
+    return attempt_count(key) >= limit
 
 
 def bump(key, window):
-    """Naikkan counter. Kembalikan nilai setelah dinaikkan (atomik per kunci).
-
-    .. deprecated::
-       Ini fixed window: counter dimulai dari nol saat kunci dibuat dan
-       kedaluwarsa sekaligus setelah ``window`` detik. Kekurangannya, penyerang
-       bisa memakai habis jatah di ujung jendela lalu langsung memakai jatah
-       baru di jendela berikutnya (burst 2x). Gunakan :func:`hit` untuk sliding
-       window yang benar.
-    """
-    with transaction.atomic():
-        with _KeyLock(key):
-            if cache.add(key, 1, window):
-                return 1
-            try:
-                return cache.incr(key)
-            except ValueError:
-                # Key hilang/kedaluwarsa di antara add dan incr.
-                cache.set(key, 1, window)
-                return 1
-
-
-def hit(key, window):
-    """Catat satu percobaan dengan **sliding window**. Kembalikan jumlah
-    percobaan yang masih berada di dalam jendela (termasuk yang ini).
-
-    Fixed window (``cache.incr`` + TTL) punya celah di batas jendela: penyerang
-    bisa menghabiskan jatah di detik ke-599 lalu langsung mendapat jatah penuh
-    di detik ke-601 — 2x batas dalam hitungan detik. Sliding window menyimpan
-    timestamp tiap percobaan, sehingga jatah benar-benar "bergerak" mengikuti
-    waktu dan burst semacam itu tidak mungkin.
-
-    Nilai disimpan di cache bersama (DatabaseCache) dan dimodifikasi di dalam
-    advisory lock, jadi tetap benar untuk banyak worker sekaligus.
-    """
+    """Naikkan counter dengan mempertahankan sisa TTL window (AUD-M04)."""
+    ttl = max(1, int(window))
     now = time.time()
-    with transaction.atomic():
-        with _KeyLock(key):
-            raw = cache.get(key)
-            stamps = [float(t) for t in raw] if raw else []
-            stamps = _prune(stamps, window, now)
-            stamps.append(now)
-            # TTL = window + margin, supaya entri yang tak pernah diakses lagi
-            # tetap dibersihkan oleh cache (bukan menumpuk selamanya).
-            cache.set(key, stamps, window + 60)
-            return len(stamps)
+    with _BUMP_LOCK:
+        entry = cache.get(key)
+        if isinstance(entry, dict) and float(entry.get("exp", 0)) > now:
+            new_count = int(entry.get("c", 0) or 0) + 1
+            exp = float(entry["exp"])
+            remaining = max(1, int(math.ceil(exp - now)))
+            cache.set(key, {"c": new_count, "exp": exp}, remaining)
+            return new_count
+        if isinstance(entry, int) and entry > 0:
+            new_count = entry + 1
+            cache.set(key, {"c": new_count, "exp": now + ttl}, ttl)
+            return new_count
 
-
-def count(key, window):
-    """Jumlah percobaan yang masih di dalam jendela, tanpa menambah."""
-    raw = cache.get(key)
-    if not raw:
-        return 0
-    return len(_prune([float(t) for t in raw], window, time.time()))
-
-
-def is_blocked(key, limit, window=None):
-    """True bila percobaan dalam jendela sudah mencapai ``limit``."""
-    if window is None:
-        return count(key, 10**9) >= limit
-    return count(key, window) >= limit
+        cache.set(key, {"c": 1, "exp": now + ttl}, ttl)
+        return 1
 
 
 def register_bump(ip):
-    return hit(register_key(ip), settings.RATE_LIMIT_REGISTER_WINDOW)
+    return bump(register_key(ip), settings.RATE_LIMIT_REGISTER_WINDOW)
 
 
 def register_blocked(ip):
-    return is_blocked(
-        register_key(ip),
-        settings.RATE_LIMIT_REGISTER_ATTEMPTS,
-        settings.RATE_LIMIT_REGISTER_WINDOW,
+    return is_blocked(register_key(ip), settings.RATE_LIMIT_REGISTER_ATTEMPTS)
+
+
+def login_blocked(ip, identifier, user_pk=None):
+    limit = settings.RATE_LIMIT_LOGIN_ATTEMPTS
+    if any(is_blocked(k, limit) for k in login_keys(ip, identifier)):
+        return True
+    if user_pk is not None:
+        user_limit = getattr(settings, "RATE_LIMIT_LOGIN_USER_ATTEMPTS", limit * 2)
+        if is_blocked(login_user_key(user_pk), user_limit):
+            return True
+    return False
+
+
+def login_bump(ip, identifier, user_pk=None):
+    window = settings.RATE_LIMIT_LOGIN_WINDOW
+    for key in login_keys(ip, identifier):
+        bump(key, window)
+    if user_pk is not None:
+        bump(login_user_key(user_pk), window)
+
+
+def login_reset(ip, identifier, user_pk=None):
+    """Reset counter per-identitas & per-user tanpa menghapus counter IP bersama (AUD-H03)."""
+    if identifier and ip:
+        cache.delete(login_id_key(ip, identifier))
+    if user_pk is not None:
+        cache.delete(login_user_key(user_pk))
+
+
+def password_change_blocked(user_pk, ip):
+    limit = getattr(settings, "RATE_LIMIT_LOGIN_ATTEMPTS", 5)
+    return is_blocked(password_change_user_key(user_pk), limit) or is_blocked(
+        password_change_ip_key(ip), limit * 2
     )
 
 
-def login_blocked(ip, identifier):
-    limit = settings.RATE_LIMIT_LOGIN_ATTEMPTS
-    window = settings.RATE_LIMIT_LOGIN_WINDOW
-    return any(is_blocked(k, limit, window) for k in login_keys(ip, identifier))
+def password_change_bump(user_pk, ip):
+    window = getattr(settings, "RATE_LIMIT_LOGIN_WINDOW", 600)
+    bump(password_change_user_key(user_pk), window)
+    bump(password_change_ip_key(ip), window)
 
 
-def login_bump(ip, identifier):
-    window = settings.RATE_LIMIT_LOGIN_WINDOW
-    for key in login_keys(ip, identifier):
-        hit(key, window)
+def password_change_reset(user_pk, ip):
+    cache.delete(password_change_user_key(user_pk))
+    cache.delete(password_change_ip_key(ip))
 
 
-def login_reset(ip, identifier):
-    for key in login_keys(ip, identifier):
-        cache.delete(key)
+def upload_proof_blocked(user_pk, ip):
+    limit = getattr(settings, "RATE_LIMIT_UPLOAD_ATTEMPTS", 10)
+    return is_blocked(upload_proof_user_key(user_pk), limit) or is_blocked(
+        upload_proof_ip_key(ip), limit * 2
+    )
 
 
-def reset_ip(ip, identifiers=()):
-    """Hapus seluruh counter rate-limit (register & login) untuk satu IP."""
+def upload_proof_bump(user_pk, ip):
+    window = getattr(settings, "RATE_LIMIT_UPLOAD_WINDOW", 600)
+    bump(upload_proof_user_key(user_pk), window)
+    bump(upload_proof_ip_key(ip), window)
+
+
+def reset_ip(ip, identifiers=(), user_pks=()):
+    """Hapus seluruh counter rate-limit (register & login) untuk satu IP secara O(1) (AUD-M18)."""
     if not ip:
         return
-    ip = ip.strip()
-    cache.delete(register_key(ip))
-    cache.delete(login_keys(ip, None)[0])
-    for ident in identifiers:
-        if ident:
-            cache.delete(login_keys(ip, ident)[1])
-
-
-def pii_hit(user_id, bucket, limit, window):
-    """Catat satu akses ke endpoint yang memuat PII. True bila masih diizinkan.
-
-    Dipakai untuk endpoint yang menampilkan / mengeluarkan NIK, telepon, atau
-    bukti transfer dari BANYAK pelanggan (lookup kasir, detail pesanan, berkas
-    bukti bayar, pemeriksaan pengembalian). Tanpa pembatas, satu akun staf
-    yang bocor bisa mengenumerasi NIK 16 digit — ruang tebaknya kecil karena
-    NIK memuat kode wilayah dan tanggal lahir.
-
-    Pembatas dikunci per USER, bukan per IP: staf berbagi satu kantor/NAT,
-    sehingga batas per-IP menghukum rekan kerja yang sah sementara penyerang
-    cukup berpindah IP untuk melenggang.
-    """
-    if not user_id:
-        # Anonim tidak punya kuota PII; otorisasi view yang menanganinya.
-        return True
-    key = f"rl:g{generation()}:pii:{bucket}:u{user_id}"
-    return hit(key, window) <= limit
-
-
-def pii_status(user_id, bucket, limit, window):
-    """Sisa kuota akses PII untuk satu user (dipakai laporan/dashboard)."""
-    if not user_id:
-        return {"used": 0, "limit": limit, "remaining": limit}
-    key = f"rl:g{generation()}:pii:{bucket}:u{user_id}"
-    used = count(key, window)
-    return {"used": used, "limit": limit, "remaining": max(0, limit - used)}
+    clean_ip = ip.strip()
+    cache.set(_ip_epoch_key(clean_ip), _ip_epoch(clean_ip) + 1, EPOCH_TTL_SECONDS)
+    for pk in user_pks:
+        if pk is not None:
+            cache.delete(login_user_key(pk))
 
 
 def reset_all():
-    """Bersihkan seluruh counter rate-limit TANPA menyentuh cache lain.
-
-    Semua kunci rate-limit memakai prefix ``rl:``; hapus per-prefix saja
-    sehingga cache halaman dsb. di cache yang sama tidak ikut terbabat
-    (temuan: cache.clear() menghapus seluruh cache).
-    """
-    # django.core.cache tidak mengekspos daftar kunci; FileBasedCache
-    # menyimpan kunci sebagai file bernama hash — kita HANYA menghapus
-    # kunci yang kita kenal (register + login per IP) plus kunci id yang
-    # memang kedaluwarsa sendiri lewat TTL. Kontrak: SEMUA kunci yang
-    # dibuat modul ini harus lewat register_key()/login_keys().
-    # Untuk kunci id:{ip}:{hash} yang tidak bisa didaftar ulang, siklus
-    # TTL (settings RATE_LIMIT_*_WINDOW) yang membersihkan.
-    # Kompromi yang aman: naikkan generasi namespace.
-    gen = int(cache.get("rl:gen", 0) or 0) + 1
-    cache.set("rl:gen", gen, None)  # None = tak kedaluwarsa
+    """Naikkan epoch global rate-limit O(1) tanpa menghapus item cache lain (AUD-M18)."""
+    cache.set(GLOBAL_EPOCH_KEY, _global_epoch() + 1, EPOCH_TTL_SECONDS)
 
 
 def ip_status(ip):
     """Status counter rate-limit saat ini untuk satu IP."""
-    reg_win = settings.RATE_LIMIT_REGISTER_WINDOW
-    log_win = settings.RATE_LIMIT_LOGIN_WINDOW
-    reg_cnt = attempt_count(register_key(ip), reg_win)
+    reg_cnt = attempt_count(register_key(ip))
     reg_lim = settings.RATE_LIMIT_REGISTER_ATTEMPTS
-    log_cnt = attempt_count(login_keys(ip, None)[0], log_win)
+    log_cnt = attempt_count(login_ip_key(ip))
     log_lim = settings.RATE_LIMIT_LOGIN_ATTEMPTS
     return {
         "ip": ip,

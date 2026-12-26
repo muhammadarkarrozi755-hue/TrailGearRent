@@ -10,10 +10,15 @@ Catatan keamanan:
 """
 
 from datetime import timedelta
+import secrets
 
 from django.contrib.auth.models import AbstractUser
 from django.db import models, transaction
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
+
+from config.crypto import blind_index, extract_last4, normalize_phone
+from config.fields import EncryptedCharField, EncryptedTextField
 
 
 class User(AbstractUser):
@@ -27,18 +32,34 @@ class User(AbstractUser):
 
     # AbstractUser.email hanya blank=True, di sini dibuat unik.
     email = models.EmailField("email address", max_length=254, unique=True)
-    phone_number = models.CharField(
+    phone_number = EncryptedCharField(
         "nomor telepon",
-        max_length=20,
+        plaintext_max_length=20,
         blank=True,
         default="",
         help_text="Opsional. Contoh: 08123456789",
     )
-    address = models.TextField(
+    address = EncryptedTextField(
         "alamat",
         blank=True,
         default="",
         help_text="Alamat pengiriman/pengambilan. Opsional.",
+    )
+    phone_hash = models.CharField(
+        "hash nomor telepon",
+        max_length=64,
+        blank=True,
+        default="",
+        db_index=True,
+        editable=False,
+    )
+    phone_last4 = models.CharField(
+        "4 digit terakhir telepon",
+        max_length=4,
+        blank=True,
+        default="",
+        db_index=True,
+        editable=False,
     )
 
     # --- Account lockout (lapisan kedua setelah rate limiting) -------------
@@ -61,6 +82,20 @@ class User(AbstractUser):
         blank=True,
         help_text="Dipakai untuk menghitung masa berlaku password (PASSWORD_MAX_AGE_DAYS).",
     )
+    session_nonce = models.CharField(
+        "nonce sesi",
+        max_length=32,
+        blank=True,
+        default="",
+        editable=False,
+    )
+    previous_password_hash = models.CharField(
+        "hash password sebelumnya",
+        max_length=255,
+        blank=True,
+        default="",
+        editable=False,
+    )
 
     class Meta:
         verbose_name = "user"
@@ -80,29 +115,66 @@ class User(AbstractUser):
         """Naikkan counter secara atomik; kunci akun bila mencapai threshold.
 
         Return True jika akun BARU terkunci pada pemanggilan ini.
-        Counter dinaikkan dengan F() expression sehingga dua request paralel
-        tidak saling menimpa (hindari lost update).
+        Jika masa lockout sebelumnya sudah berakhir, counter direset ke 1 agar
+        satu kegagalan pasca-expiry tidak langsung mengunci ulang permanen (AUD-H04).
         """
         from django.conf import settings
-        from django.db.models import F
 
+        now = timezone.now()
+        newly_locked = False
         with transaction.atomic():
-            User.objects.filter(pk=self.pk).update(
-                failed_login_attempts=F("failed_login_attempts") + 1
-            )
-            self.refresh_from_db(fields=["failed_login_attempts", "locked_until"])
-
-            # Sudah terkunci -> jangan diperpanjang (hindari lock berkepanjangan).
-            if self.is_locked:
+            locked = User.objects.select_for_update().get(pk=self.pk)
+            if locked.locked_until and locked.locked_until > now:
+                self.failed_login_attempts = locked.failed_login_attempts
+                self.locked_until = locked.locked_until
                 return False
 
-            if self.failed_login_attempts >= settings.ACCOUNT_LOCKOUT_THRESHOLD:
-                self.locked_until = timezone.now() + timedelta(
+            if locked.locked_until is not None and locked.locked_until <= now:
+                locked.failed_login_attempts = 1
+                locked.locked_until = None
+            else:
+                locked.failed_login_attempts += 1
+
+            if locked.failed_login_attempts >= settings.ACCOUNT_LOCKOUT_THRESHOLD:
+                locked.locked_until = now + timedelta(
                     minutes=settings.ACCOUNT_LOCKOUT_DURATION
                 )
-                User.objects.filter(pk=self.pk).update(locked_until=self.locked_until)
-                return True
-        return False
+                locked.session_nonce = secrets.token_hex(16)
+                newly_locked = True
+
+            fields = ["failed_login_attempts", "locked_until"]
+            if newly_locked:
+                fields.append("session_nonce")
+            locked.save(update_fields=fields)
+            self.failed_login_attempts = locked.failed_login_attempts
+            self.locked_until = locked.locked_until
+            self.session_nonce = locked.session_nonce
+        return newly_locked
+
+    def rotate_session_nonce(self, save=True):
+        """Putar nonce sesi agar seluruh cookie sesi lama langsung gugur (AUD-M05)."""
+        self.session_nonce = secrets.token_hex(16)
+        if save and self.pk:
+            User.objects.filter(pk=self.pk).update(session_nonce=self.session_nonce)
+        return self.session_nonce
+
+    def get_session_auth_hash(self):
+        base_hash = super().get_session_auth_hash()
+        return salted_hmac(
+            "accounts.User.session_nonce",
+            f"{base_hash}:{self.session_nonce}",
+        ).hexdigest()
+
+    def force_password_expiry(self, save=True):
+        """Tandai password kadaluarsa agar login berikutnya memaksa rotasi (AUD-M08)."""
+        from django.conf import settings
+
+        max_age = max(int(getattr(settings, "PASSWORD_MAX_AGE_DAYS", 30)), 1)
+        expired_at = timezone.now() - timedelta(days=max_age + 1)
+        self.password_changed_at = expired_at
+        if save and self.pk:
+            User.objects.filter(pk=self.pk).update(password_changed_at=expired_at)
+        return self.password_changed_at
 
     def reset_login_lock(self):
         """Reset counter dan lepaskan lock (dipanggil saat login berhasil)."""
@@ -114,12 +186,20 @@ class User(AbstractUser):
 
     # --- Password expiry ---------------------------------------------------
     def set_password(self, raw_password):
-        """Hash password lewat Django, sekaligus catat waktu perubahan."""
+        """Hash password lewat Django, simpan hash lama (anti A->B->A), & catat waktu."""
+        old_pw = getattr(self, "password", "") or ""
+        if old_pw and not old_pw.startswith("!") and raw_password is not None:
+            self.previous_password_hash = old_pw
         super().set_password(raw_password)
         self.password_changed_at = timezone.now()
 
+    def sync_pii_indexes(self):
+        """Sinkronkan blind index dan 4 digit terakhir untuk pencarian telepon."""
+        self.phone_hash = blind_index("phone", normalize_phone(self.phone_number))
+        self.phone_last4 = extract_last4(self.phone_number)
+
     def save(self, *args, **kwargs):
-        """Pastikan password_changed_at terisi untuk jalur yang melewati save().
+        """Pastikan password_changed_at & indeks PII tersinkron untuk jalur save().
 
         `User.objects.create_user()` / `create_superuser()` mengisi kolom
         password langsung (tanpa set_password), jadi timestamp distempel di
@@ -129,7 +209,13 @@ class User(AbstractUser):
         if self.password_changed_at is None and self.password:
             self.password_changed_at = timezone.now()
             if update_fields is not None:
-                kwargs["update_fields"] = set(update_fields) | {"password_changed_at"}
+                update_fields = set(update_fields) | {"password_changed_at"}
+        if update_fields is None or "phone_number" in update_fields:
+            self.sync_pii_indexes()
+            if update_fields is not None:
+                update_fields = set(update_fields) | {"phone_hash", "phone_last4"}
+        if update_fields is not None:
+            kwargs["update_fields"] = update_fields
         super().save(*args, **kwargs)
 
     @property
@@ -182,13 +268,10 @@ class SecurityEvent(models.Model):
     ORDER_CANCELLED = "ORDER_CANCELLED"
     ORDER_APPROVED = "ORDER_APPROVED"
     MAKER_CHECKER_VIOLATION = "MAKER_CHECKER_VIOLATION"
-    PII_REVEALED = "PII_REVEALED"
-    PII_EXPORTED = "PII_EXPORTED"
-    PII_RATE_LIMITED = "PII_RATE_LIMITED"
-    PAYMENT_PROOF_VIEWED = "PAYMENT_PROOF_VIEWED"
     ADMIN_USER_UPDATED = "ADMIN_USER_UPDATED"
     ADMIN_SECURITY_OVERRIDE = "ADMIN_SECURITY_OVERRIDE"
     ADMIN_CATALOG_UPDATED = "ADMIN_CATALOG_UPDATED"
+    PII_REVEALED = "PII_REVEALED"
     SECURITY_CONSOLE_VIEWED = "SECURITY_CONSOLE_VIEWED"
 
     EVENT_CHOICES = [
@@ -210,14 +293,11 @@ class SecurityEvent(models.Model):
         (ORDER_CANCELLED, "Pesanan dibatalkan pelanggan"),
         (ORDER_APPROVED, "Pesanan diverifikasi/disetujui checker"),
         (MAKER_CHECKER_VIOLATION, "Pelanggaran pemisahan role Maker-Checker"),
-        (PII_REVEALED, "Data pribadi (NIK/telepon) diakses staf"),
-        (PII_EXPORTED, "Ekspor massal data pelanggan (CSV)"),
-        (PII_RATE_LIMITED, "Akses data pribadi dibatasi (rate limit)"),
-        (PAYMENT_PROOF_VIEWED, "Berkas bukti pembayaran dibuka"),
         (ADMIN_USER_UPDATED, "Admin mengubah role/status akun"),
         (ADMIN_SECURITY_OVERRIDE, "Admin membuka blokir/reset keamanan"),
         (ADMIN_CATALOG_UPDATED, "Admin mengelola barang/kategori/stok"),
-        (SECURITY_CONSOLE_VIEWED, "Security console dibuka"),
+        (PII_REVEALED, "Akses data identitas (PII)"),
+        (SECURITY_CONSOLE_VIEWED, "Membuka Security Console"),
     ]
 
     STATUS_SUCCESS = "SUCCESS"

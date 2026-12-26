@@ -1,62 +1,62 @@
 # Cheat Sheet Monitoring Log & Query Database — TrailGear Rent
 
-Dokumen ringkas ini menyatukan **seluruh lokasi log server**, **cara masuk `psql`**, dan **query SQL siap pakai** untuk memeriksa tabel penting di **TrailGear Rent** (Produksi 3-Tier `vm-lb` / `vm-web` / `vm-db` maupun Windows Lokal).
+Dokumen ringkas ini menyatukan **seluruh lokasi log server**, **cara masuk `psql`**, dan **query SQL siap pakai** untuk memeriksa tabel penting di **TrailGear Rent** (Produksi 3-Tier `<lb_host>` / `<web_host>` / `<db_host>` maupun Windows Lokal).
 
 ---
 
 ## 1. Lokasi & Perintah Cek Semua Log
 
-Selain di halaman Web **`https://trailgearrent.web.id/dashboard/admin/security/`** (login `admin1`), seluruh log tersimpan di file dan journal berikut:
+Selain di halaman Web **`https://<domain_anda>/dashboard/admin/security/`** (login akun `<admin_user>`), seluruh log tersimpan di file dan journal berikut:
 
 | Lapisan | Mesin | Lokasi Log | Fungsi / Isi Log | Perintah Cek Live (PowerShell) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Keamanan Aplikasi & Honeypot** | `vm-web` | `/opt/trailgear/app/logs/security.log` | Login/logout, register, lockout, akses ditolak, rate-limit, **serangan `[HONEYPOT]`** (`/phpmyadmin`, `/wp-login.php`, `/backup.sql`), error request | `ssh vm-web "sudo tail -f /opt/trailgear/app/logs/security.log"` |
-| **Gunicorn & Request App** | `vm-web` | `systemd` journal (`trailgear`) | Gabungan log `trailgear.security` + traffic HTTP masuk ke Gunicorn | `ssh vm-web "sudo journalctl -u trailgear -f"` |
-| **Port Decoy / Scan Nmap** | `vm-lb` | `/var/log/trailgear-decoy/decoy.log` | Semua scan/percobaan login ke port pengecoh (`21`, `22`, `23`, `3306`, `6379`, `8081`) | `ssh vm-lb "sudo tail -f /var/log/trailgear-decoy/decoy.log"` |
-| **Nginx Load Balancer** | `vm-lb` | `/var/log/nginx/access.log`<br>`/var/log/nginx/error.log` | Semua request HTTP/HTTPS masuk lewat Cloudflare/LAN + error upstream | `ssh vm-lb "sudo tail -f /var/log/nginx/access.log"` |
-| **Nginx Web Server** | `vm-web` | `/var/log/nginx/access.log`<br>`/var/log/nginx/error.log` | Request yang diteruskan LB ke VM Web + akses static | `ssh vm-web "sudo tail -f /var/log/nginx/access.log"` |
-| **Cloudflare Tunnel** | `vm-lb` | `systemd` journal (`cloudflared`) | Status koneksi QUIC/HTTP2 tunnel ke edge Cloudflare | `ssh vm-lb "sudo journalctl -u cloudflared -n 40 --no-pager"` |
-| **Audit Mesin PostgreSQL** | `vm-db` | `/var/log/postgresql/postgresql-trailgear-<tgl>.log` | Query modifikasi (`log_statement = 'mod'`), koneksi, & diskoneksi DB | `ssh vm-db "sudo tail -f /var/log/postgresql/postgresql-trailgear-*.log"` |
+| **Keamanan Aplikasi & Honeypot** | `<web_host>` | `/opt/trailgear/app/logs/security.log` | Login/logout, register, lockout, akses ditolak, rate-limit, **serangan `[HONEYPOT]`** (`<honeypot_path>`), error request | `ssh <web_host> "sudo tail -f /opt/trailgear/app/logs/security.log"` |
+| **Gunicorn & Request App** | `<web_host>` | `systemd` journal (`trailgear`) | Gabungan log `trailgear.security` + traffic HTTP masuk ke Gunicorn | `ssh <web_host> "sudo journalctl -u trailgear -f"` |
+| **Port Decoy / Scan Nmap** | `<lb_host>` | `/var/log/trailgear-decoy/decoy.log` | Semua scan/percobaan login ke port pengecoh (`<decoy_ports>`) | `ssh <lb_host> "sudo tail -f /var/log/trailgear-decoy/decoy.log"` |
+| **Nginx Load Balancer** | `<lb_host>` | `/var/log/nginx/access.log`<br>`/var/log/nginx/error.log` | Semua request HTTP/HTTPS masuk lewat edge proxy/LAN + error upstream | `ssh <lb_host> "sudo tail -f /var/log/nginx/access.log"` |
+| **Nginx Web Server** | `<web_host>` | `/var/log/nginx/access.log`<br>`/var/log/nginx/error.log` | Request yang diteruskan LB ke node Web + akses static | `ssh <web_host> "sudo tail -f /var/log/nginx/access.log"` |
+| **Cloudflare Tunnel** | `<lb_host>` | `systemd` journal (`cloudflared`) | Status koneksi QUIC/HTTP2 tunnel ke edge Cloudflare | `ssh <lb_host> "sudo journalctl -u cloudflared -n 40 --no-pager"` |
+| **Audit Mesin PostgreSQL** | `<db_host>` | `/var/log/postgresql/postgresql-trailgear-<tgl>.log` | Query modifikasi (`log_statement = 'mod'`), koneksi, & diskoneksi DB | `ssh <db_host> "sudo tail -f /var/log/postgresql/postgresql-trailgear-*.log"` |
 | **Log Keamanan Lokal** | Windows | `d:\Nyoba\logs\security.log` | Log aplikasi saat menjalankan `manage.py runserver` lokal | `Get-Content d:\Nyoba\logs\security.log -Tail 30 -Wait` |
 
 ### Perintah Filter Cepat (Anti-Spam)
 - **Lihat serangan Honeypot HTTP terbaru saja:**
   ```powershell
-  ssh vm-web "sudo grep '\[HONEYPOT\]' /opt/trailgear/app/logs/security.log | tail -n 20"
+  ssh <web_host> "sudo grep '\[HONEYPOT\]' /opt/trailgear/app/logs/security.log | tail -n 20"
   ```
 - **Lihat 30 baris terakhir log `nginx` error di LB & Web:**
   ```powershell
-  ssh vm-lb "sudo tail -n 30 /var/log/nginx/error.log"
-  ssh vm-web "sudo tail -n 30 /var/log/nginx/error.log"
+  ssh <lb_host> "sudo tail -n 30 /var/log/nginx/error.log"
+  ssh <web_host> "sudo tail -n 30 /var/log/nginx/error.log"
   ```
 
 ---
 
 ## 2. Cara Masuk `psql` (Interaktif & Cepat)
 
-### A. Masuk ke Database Produksi (`vm-db`, PostgreSQL 16 port `5439`)
+### A. Masuk ke Database Produksi (`<db_host>`, PostgreSQL port `<PG_PORT>`)
 - **Cara 1 — Satu perintah langsung dari PowerShell** *(wajib pakai **`-t`** agar terminal interaktif aktif)*:
   ```powershell
-  ssh -t vm-db "sudo -u postgres psql -p 5439 -d TrailGear_auth"
+  ssh -t <db_host> "sudo -u postgres psql -p <PG_PORT> -d TrailGear_auth"
   ```
 - **Cara 2 — Masuk SSH dulu, lalu buka `psql`:**
   ```powershell
-  ssh vm-db
+  ssh <db_host>
   ```
-  Setelah masuk shell `tgadmin@tg-node-03:~$`, jalankan:
+  Setelah masuk shell operator (`<operator>@<db_host>:~$`), jalankan:
   ```bash
-  sudo -u postgres psql -p 5439 -d TrailGear_auth
+  sudo -u postgres psql -p <PG_PORT> -d TrailGear_auth
   ```
 - **Cara 3 — Menjalankan 1 query tanpa masuk prompt `psql`:**
   ```powershell
-  ssh vm-db "sudo -u postgres psql -p 5439 -d TrailGear_auth -c 'SELECT count(*) FROM accounts_securityevent;'"
+  ssh <db_host> "sudo -u postgres psql -p <PG_PORT> -d TrailGear_auth -c 'SELECT count(*) FROM accounts_securityevent;'"
   ```
 
 ### B. Masuk ke Database Windows Lokal (PostgreSQL 18 port `5432`)
 ```powershell
 & "D:\Apps\PostgreSQL18\bin\psql.exe" -h 127.0.0.1 -U postgres -d TrailGear_auth
 ```
-*(Masukkan password `postgres`: `irulrks2b`.)*
+*(Masukkan password `postgres` lokal Anda — jangan pernah menulis password asli di dokumen/repo.)*
 
 > **Navigasi singkat di dalam prompt `TrailGear_auth=#`:**
 > - `\dt` : daftar semua tabel
@@ -98,7 +98,7 @@ LEFT JOIN accounts_user u ON u.id = e.user_id
 ORDER BY e.id DESC
 LIMIT 25;
 
--- 2. Khusus serangan ke jebakan HTTP Honeypot (/phpmyadmin, /wp-login.php, /backup.sql)
+-- 2. Khusus serangan ke jebakan HTTP Honeypot (<honeypot_path>)
 SELECT timestamp, ip_address, user_agent, description
 FROM accounts_securityevent
 WHERE description LIKE '[HONEYPOT]%'

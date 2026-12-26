@@ -1,7 +1,7 @@
 {% load static %}
 <div class="product-card wow{% if not product.in_stock %} is-out{% endif %}">
   <a href="{% url 'catalog:product_detail' product.slug %}{% if schedule_qs %}?{{ schedule_qs }}{% endif %}" class="product-image-link" aria-label="{{ product.name }}">
-    <div class="product-image" style="background-image:url('{{ product.get_image_url }}')"></div>
+    <img class="product-image" src="{{ product.get_image_url }}" alt="{{ product.name }}" loading="lazy">
     {% if not product.in_stock %}
       <span class="stock-badge out">Stok Habis</span>
     {% elif product.available_stock <= 2 %}

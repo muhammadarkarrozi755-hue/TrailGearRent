@@ -32,7 +32,7 @@
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>
           <span>{{ message }}</span>
         </div>
-        <button type="button" class="msg-close" onclick="this.parentElement.remove()" aria-label="Tutup">&times;</button>
+        <button type="button" class="msg-close" data-dismiss-parent aria-label="Tutup">&times;</button>
       </div>
     {% endfor %}
   </div>
@@ -187,6 +187,6 @@
 
   {% include "partials/footer.html" %}
   {% include "partials/scripts.html" %}
-  <script src="{% static 'assets/js/catalog.js' %}"></script>
+  <script src="{% static 'assets/js/catalog.js' %}?v={{ static_version }}"></script>
 </body>
 </html>

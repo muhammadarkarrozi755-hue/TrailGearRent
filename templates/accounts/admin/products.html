@@ -86,7 +86,7 @@
           <tr>
             <td>
               <div class="adm-prod">
-                <span class="adm-thumb" style="background-image:url('{{ p.get_image_url }}')"></span>
+                <img class="adm-thumb" src="{{ p.get_image_url }}" alt="{{ p.name }}" loading="lazy">
                 <div>
                   <div class="adm-prod-name">{{ p.name }}</div>
                   <div class="adm-prod-cat">{{ p.category.name }}{% if p.brand_name %} &bull; {{ p.brand_name }}{% endif %}</div>

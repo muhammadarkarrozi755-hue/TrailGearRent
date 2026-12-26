@@ -93,16 +93,20 @@
             <td class="adm-nowrap">{{ u.last_login|date:"d M Y H:i"|default:"—" }}</td>
             <td>
               <div class="table-actions">
-                <a class="btn-xs" href="{% url 'accounts:admin_user_manage' u.pk %}">Kelola</a>
-                {% if u.pk != user.pk %}
-                <form method="post" action="{% url 'accounts:admin_user_toggle' u.pk %}"
-                      onsubmit="return confirm('{% if u.is_active %}Nonaktifkan{% else %}Aktifkan{% endif %} akun @{{ u.username }}?');">
-                  {% csrf_token %}
-                  <input type="hidden" name="next" value="{{ request.get_full_path }}">
-                  <button type="submit" class="btn-xs {% if u.is_active %}danger{% endif %}">
-                    {% if u.is_active %}Nonaktifkan{% else %}Aktifkan{% endif %}
-                  </button>
-                </form>
+                {% if u.is_superuser and not request.user.is_superuser %}
+                  <span class="badge role role-admin">Terlindung (Superuser)</span>
+                {% else %}
+                  <a class="btn-xs" href="{% url 'accounts:admin_user_manage' u.pk %}">Kelola</a>
+                  {% if u.pk != user.pk %}
+                  <form method="post" action="{% url 'accounts:admin_user_toggle' u.pk %}"
+                        data-confirm="{% if u.is_active %}Nonaktifkan{% else %}Aktifkan{% endif %} akun @{{ u.username }}?">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    <button type="submit" class="btn-xs {% if u.is_active %}danger{% endif %}">
+                      {% if u.is_active %}Nonaktifkan{% else %}Aktifkan{% endif %}
+                    </button>
+                  </form>
+                  {% endif %}
                 {% endif %}
               </div>
             </td>

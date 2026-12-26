@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="{% static 'css/account.css' %}">
   <link rel="stylesheet" href="{% static 'assets/css/dashboard.css' %}">
   <link rel="stylesheet" href="{% static 'css/rentals.css' %}">
+  <link rel="stylesheet" href="{% static 'css/admin.css' %}">
 </head>
 <body id="top" data-dash="kasir">
 
@@ -55,7 +56,8 @@
         <div class="account-menu" id="accountItem">
           <button class="account-toggle" id="accountToggle" type="button" aria-haspopup="true" aria-expanded="false">
             <span class="avatar-circle">{{ user.username|first|upper }}</span>
-            <span class="account-name">{{ user.username }}<span class="role-chip">{{ role|default:"Kasir" }}</span></span>
+            <span class="account-name">{{ user.username }}</span>
+            <span class="role-chip">{{ role|default:"Kasir" }}</span>
             <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           <ul class="account-dropdown" id="accountMenu">
@@ -145,7 +147,8 @@
               </div>
             </div>
 
-            <form class="adm-filters" method="get" action="{% url 'accounts:cashier_customers' %}">
+            <form class="adm-filters" method="post" action="{% url 'accounts:cashier_customers' %}">
+              {% csrf_token %}
               <div class="adm-field grow">
                 <label for="cq">Cari</label>
                 <input type="text" id="cq" name="q" value="{{ query }}"
@@ -158,9 +161,9 @@
 
             <div class="panel-body" style="padding:14px 20px 0">
               <div class="dash-tabs">
-                <a class="{% if tab == 'all' %}active{% endif %}" href="?tab=all{% if query %}&q={{ query|urlencode }}{% endif %}">Semua Pelanggan</a>
-                <a class="{% if tab == 'active' %}active{% endif %}" href="?tab=active{% if query %}&q={{ query|urlencode }}{% endif %}">Sedang Menyewa</a>
-                <a class="{% if tab == 'overdue' %}active{% endif %}" href="?tab=overdue{% if query %}&q={{ query|urlencode }}{% endif %}">Pernah Terlambat</a>
+                <a class="{% if tab == 'all' %}active{% endif %}" href="?tab=all">Semua Pelanggan</a>
+                <a class="{% if tab == 'active' %}active{% endif %}" href="?tab=active">Sedang Menyewa</a>
+                <a class="{% if tab == 'overdue' %}active{% endif %}" href="?tab=overdue">Pernah Terlambat</a>
               </div>
             </div>
 
@@ -246,29 +249,6 @@
 
   <div class="dash-overlay" id="dashOverlay"></div>
 
-  <script>
-    (function () {
-      const t = document.getElementById("dashToggle");
-      const side = document.getElementById("dashSide");
-      const ov = document.getElementById("dashOverlay");
-      if (t && side) t.addEventListener("click", () => { side.classList.toggle("open"); if (ov) ov.classList.toggle("show"); });
-      if (ov) ov.addEventListener("click", () => { side.classList.remove("open"); ov.classList.remove("show"); });
-    })();
-    (function () {
-      const item = document.getElementById("accountItem");
-      if (!item) return;
-      const toggle = document.getElementById("accountToggle");
-      const open = () => { item.classList.add("open"); toggle.setAttribute("aria-expanded", "true"); };
-      const close = () => { item.classList.remove("open"); toggle.setAttribute("aria-expanded", "false"); };
-      item.addEventListener("mouseenter", () => { if (window.innerWidth > 991) open(); });
-      item.addEventListener("mouseleave", () => { if (window.innerWidth > 991) close(); });
-      toggle.addEventListener("click", e => {
-        e.preventDefault(); e.stopPropagation();
-        if (window.innerWidth <= 991) item.classList.contains("open") ? close() : open();
-      });
-      document.addEventListener("click", e => { if (!item.contains(e.target)) close(); });
-    })();
-  </script>
   {% include "partials/loader.html" %}
 </body>
 </html>

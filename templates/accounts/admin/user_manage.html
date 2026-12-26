@@ -124,6 +124,7 @@
 </div>
 
 <!-- Form Reset Password oleh Admin -->
+{% if target.pk != request.user.pk %}
 <div class="panel" style="margin-top:24px">
   <div class="panel-head">
     <div>
@@ -163,5 +164,15 @@
     </form>
   </div>
 </div>
+{% else %}
+<div class="panel" style="margin-top:24px">
+  <div class="panel-head">
+    <div>
+      <div class="panel-title">Ubah Password Akun Sendiri</div>
+      <div class="panel-sub">Untuk mengganti password akun sendiri, verifikasi password lama melalui <a href="{% url 'accounts:admin_profile_settings' %}">Pengaturan Profil Admin</a>.</div>
+    </div>
+  </div>
+</div>
+{% endif %}
 
 {% endblock %}

@@ -301,7 +301,7 @@ RULES: tuple[Rule, ...] = (
             "terjadi, audit trail sedang buta: peristiwa hanya tersisa di file."
         ),
         event_types=("LOG_WRITE_FAILED",),
-        key="ip",
+        key="event_type",
     ),
     Rule(
         id="INT-01",

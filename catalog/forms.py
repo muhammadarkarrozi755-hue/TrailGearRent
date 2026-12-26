@@ -8,7 +8,6 @@ Keamanan:
 - Penyesuaian stok mewajibkan alasan/catatan (`notes`) untuk akuntabilitas audit trail.
 """
 
-import re
 import uuid
 
 from django import forms
@@ -16,43 +15,12 @@ from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import UploadedFile
 from django.utils.text import slugify
 
-from rentals.validators import (
-    HEADER_SIZE,
-    IMAGE_EXTENSIONS,
-    MAGIC_LABEL,
-    MAX_UPLOAD_BYTES,
-    _matches_magic_bytes,
-    validate_original_name,
-)
-
 from .models import Category, InventoryLog, Product
-
-SAFE_STATIC_IMAGE_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(jpg|jpeg|png|webp)$", re.IGNORECASE)
-
-
-def validate_product_image(uploaded_file) -> str:
-    """Validasi unggahan gambar produk (hanya gambar asli, bukan PDF/SVG/script)."""
-    ext = validate_original_name(getattr(uploaded_file, "name", ""))
-    if ext not in IMAGE_EXTENSIONS:
-        raise ValidationError("Gambar produk harus berformat JPG, JPEG, PNG, atau WEBP.")
-
-    size = int(getattr(uploaded_file, "size", 0) or 0)
-    if size <= 0:
-        raise ValidationError("Berkas gambar kosong tidak dapat diunggah.")
-    if size > MAX_UPLOAD_BYTES:
-        raise ValidationError("Ukuran gambar produk maksimal 5 MB.")
-
-    try:
-        uploaded_file.seek(0)
-        header = uploaded_file.read(HEADER_SIZE)
-    finally:
-        uploaded_file.seek(0)
-
-    if not isinstance(header, (bytes, bytearray)) or not _matches_magic_bytes(ext, bytes(header)):
-        expected = MAGIC_LABEL.get(ext, "gambar")
-        raise ValidationError(f"Isi berkas bukan {expected} yang valid.")
-
-    return ext
+from .validators import (
+    SAFE_STATIC_IMAGE_RE,
+    validate_product_image,
+    validate_static_image_filename,
+)
 
 
 def _unique_slug(model_cls, base_text: str, instance_pk=None, max_len: int = 170) -> str:
@@ -93,13 +61,17 @@ class ProductForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["category"].queryset = Category.objects.order_by("order", "name")
-        self.fields["brand_name"].required = False
-        self.fields["image"].required = False
-        self.fields["image_filename"].required = False
-        self.fields["description"].required = False
-        self.fields["is_featured"].required = False
-        self.fields["is_active"].required = False
+        if "category" in self.fields:
+            self.fields["category"].queryset = Category.objects.order_by("order", "name")
+        for opt_field in ("brand_name", "image", "image_filename", "description", "is_featured", "is_active"):
+            if opt_field in self.fields:
+                self.fields[opt_field].required = False
+        # Saat edit produk eksisting, stok dikunci read-only agar mutasi hanya lewat
+        # aksi atomik admin_product_stock (AUD-H09).
+        if self.instance and self.instance.pk:
+            for stock_field in ("total_stock", "available_stock"):
+                if stock_field in self.fields:
+                    self.fields[stock_field].disabled = True
 
     def clean_name(self):
         name = (self.cleaned_data.get("name") or "").strip()
@@ -128,16 +100,7 @@ class ProductForm(forms.ModelForm):
         return val
 
     def clean_image_filename(self):
-        fname = (self.cleaned_data.get("image_filename") or "").strip()
-        if not fname:
-            return ""
-        if "/" in fname or "\\" in fname or ".." in fname:
-            raise ValidationError("Nama file gambar statis tidak boleh mengandung path folder.")
-        if not SAFE_STATIC_IMAGE_RE.fullmatch(fname):
-            raise ValidationError(
-                "Nama file statis hanya boleh huruf/angka/underscore/strip dan berekstensi .jpg/.jpeg/.png/.webp."
-            )
-        return fname
+        return validate_static_image_filename(self.cleaned_data.get("image_filename") or "")
 
     def clean_image(self):
         img = self.cleaned_data.get("image")

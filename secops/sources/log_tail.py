@@ -23,6 +23,7 @@ Sifat implementasi:
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 from datetime import datetime, timezone
@@ -134,7 +135,7 @@ class LogParser:
     # -------------------------------------------------------------- internal
     def _uid(self, ts: datetime | None, line: str) -> str:
         stamp = ensure_utc(ts).isoformat() if ts else "na"
-        digest = hashlib.sha1(line.encode("utf-8", "replace")).hexdigest()[:10]
+        digest = hashlib.sha256(line.encode("utf-8", "replace")).hexdigest()[:10]
         return f"log:{self.source_name}:{stamp}:{digest}"
 
     def _unparsed(self, ts: datetime | None, line: str) -> Envelope:
@@ -166,6 +167,13 @@ class LogParser:
             )
 
         head, _, desc = msg.partition(" desc=")
+        if desc.startswith('"') and desc.endswith('"'):
+            try:
+                decoded = json.loads(desc)
+                if isinstance(decoded, str):
+                    desc = decoded
+            except ValueError:
+                pass
         fields = {k.lower(): v for k, v in FIELD_RE.findall(head)}
         attrs = {k.lower(): v for k, v in FIELD_RE.findall(desc)} if desc else {}
 
@@ -182,6 +190,8 @@ class LogParser:
         if "order" in attrs:
             target["order"] = attrs.pop("order")
 
+        raw_ip = fields.get("ip")
+        ip = None if raw_ip in (None, "", "None", "null", "-") else raw_ip
         return build(
             uid=self._uid(ts, line),
             kind="log",
@@ -189,7 +199,7 @@ class LogParser:
             event_type=event_type,
             status=(fields.get("status") or "").upper(),
             actor=Actor(user_id=user_id, role=attrs.get("role", "")),
-            network=Network(ip=fields.get("ip") or None),
+            network=Network(ip=ip),
             target=target,
             attrs=attrs,
             message=_clip(desc or msg),

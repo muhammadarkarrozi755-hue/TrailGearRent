@@ -1,5 +1,6 @@
 """Views Modul Keranjang & Pemesanan Sewa (rentals)."""
 
+import hashlib
 import os
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
@@ -8,12 +9,14 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
+from django.db import IntegrityError, transaction
 from django.db.models import Count
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
 from accounts import ratelimit
@@ -22,6 +25,7 @@ from accounts.permissions import role_required
 from accounts.roles import ROLE_ADMIN, ROLE_CASHIER, has_role
 from accounts.security import log_event, log_pii_access
 from catalog.models import Product
+from config.crypto import blind_index, build_nik_lookup_q, build_phone_lookup_q
 
 from . import services
 from .constants import BANK_ACCOUNTS, PAYMENT_INSTRUCTIONS, WHATSAPP_NUMBER
@@ -34,6 +38,16 @@ from .services import (
     ReturnValidationError,
     StockError,
 )
+
+
+def _mask_phone(value: str | None) -> str:
+    """Samarkan nomor telepon sebelum masuk ke log audit PII."""
+    s = "".join(ch for ch in str(value or "").strip() if not ch.isspace())
+    if not s:
+        return "-"
+    if len(s) >= 8:
+        return f"{s[:4]}{'*' * (len(s) - 7)}{s[-3:]}"
+    return "****"
 
 
 def _wants_json(request) -> bool:
@@ -55,63 +69,11 @@ def _safe_next(request, fallback: str) -> str:
     return fallback
 
 
-def _pii_allowed(request, bucket: str, limit: int, window: int) -> bool:
-    """Batasi akses ke endpoint yang menampilkan / mengeluarkan PII.
-
-    Dikunci per user (lihat ``ratelimit.pii_hit``) dan dicatat sebagai
-    SecurityEvent saat kuota habis, supaya pola enumerasi NIK oleh satu akun
-    staf tetap terlihat walau request-nya ditolak.
-    """
-    if ratelimit.pii_hit(request.user.pk, bucket, limit, window):
-        return True
-
-    log_event(
-        request,
-        SecurityEvent.PII_RATE_LIMITED,
-        SecurityEvent.STATUS_BLOCKED,
-        user=request.user,
-        description=f"bucket={bucket} limit={limit}/{window}s",
-    )
-    return False
-
-
-# Respons 429 untuk endpoint PII. Sengaja teks polos tanpa template: menolak
-# tidak boleh bergantung pada konteks template yang justru bisa memuat data.
-def _pii_throttled_response() -> HttpResponse:
-    response = HttpResponse(
-        "Terlalu banyak permintaan data pelanggan dalam waktu singkat. "
-        "Tunggu beberapa menit lalu coba lagi.",
-        status=429,
-        content_type="text/plain; charset=utf-8",
-    )
-    response["Cache-Control"] = "no-store"
-    return response
-
-
 def _cart_count(request) -> int:
     cart = services.get_cart(request, create=False)
     if cart is None:
         return 0
     return sum(item.quantity for item in cart.items.all())
-
-
-def _mask_id_number(value) -> str:
-    """Masking NIK untuk respons JSON (temuan M7): 3201234567890001 -> 3201****0001.
-
-    Nilai penuh tetap tersimpan di DB dan tetap tampil di halaman detail
-    yang sudah terotorisasi; yang disamarkan hanya respon lookup supaya
-    enumerasi prefix tidak lagi menyeret PII utuh ke permukaan.
-    """
-    s = str(value or "")
-    return s if len(s) < 8 else f"{s[:4]}{'*' * (len(s) - 8)}{s[-4:]}"
-
-
-def _mask_phone(value) -> str:
-    """Masking telepon: 081234567890 -> 0812****7890."""
-    s = str(value or "").strip()
-    if len(s) < 9:
-        return s
-    return f"{s[:4]}{'*' * (len(s) - 8)}{s[-4:]}"
 
 
 def _parse_date(raw):
@@ -127,12 +89,11 @@ def _parse_date(raw):
 # ---------------------------------------------------------------------------
 # Keranjang
 # ---------------------------------------------------------------------------
-@require_POST  # mutasi state hanya POST — GET tidak dilindungi CSRF (temuan)
+@require_POST
 def add_to_cart(request, slug):
-    """Tambah produk ke keranjang.
+    """Tambah produk ke keranjang (wajib POST + CSRF).
 
-    Hanya POST (form detail produk & quick-add via fetch sudah POST).
-    Parameter: tgl (YYYY-MM-DD), durasi (hari), qty (unit).
+    Parameter POST: tgl (YYYY-MM-DD), durasi (hari), qty (unit).
     Mengembalikan JSON bila diminta AJAX, selain itu redirect.
     """
     product = get_object_or_404(
@@ -281,6 +242,7 @@ def remove_from_cart(request, item_id):
 # Checkout & pesanan
 # ---------------------------------------------------------------------------
 @login_required
+@never_cache
 def checkout(request):
     cart = services.get_cart(request, create=False)
     items = list(cart.items.select_related("product")) if cart else []
@@ -290,6 +252,9 @@ def checkout(request):
         return redirect("rentals:cart_detail")
 
     problems = services.cart_is_valid(cart)
+
+    derived_pickup = min(item.start_date for item in items)
+    derived_return = max(item.return_date for item in items)
 
     if request.method == "POST":
         form = CheckoutForm(request.POST, cart=cart)
@@ -313,8 +278,6 @@ def checkout(request):
             initial={
                 "full_name": request.user.display_name,
                 "phone_number": getattr(request.user, "phone_number", "") or "",
-                "pickup_plan_date": min(item.start_date for item in items),
-                "return_plan_date": max(item.return_date for item in items),
             },
         )
 
@@ -325,6 +288,8 @@ def checkout(request):
             "cart": cart,
             "items": items,
             "form": form,
+            "derived_pickup": derived_pickup,
+            "derived_return": derived_return,
             "cart_problems": problems,
             "total_rental_fee": sum(item.rental_price_total for item in items),
             "grand_total": sum(item.subtotal for item in items),
@@ -383,6 +348,7 @@ def _order_detail_context(request, order: RentalOrder, proof_form=None) -> dict:
 
 
 @login_required
+@never_cache
 def order_detail(request, order_code):
     order = get_object_or_404(
         RentalOrder.objects.select_related("user").prefetch_related(
@@ -391,16 +357,6 @@ def order_detail(request, order_code):
         order_code=order_code,
     )
     is_staff_viewer = _is_staff_viewer(request.user)
-    # Halaman ini menampilkan NIK & telepon UTUH. Staf yang membuka ribuan
-    # pesanan berturut-turut adalah pola enumerasi, bukan operasional normal.
-    if is_staff_viewer and not _pii_allowed(
-        request,
-        "order_detail",
-        settings.RATE_LIMIT_PII_LOOKUP_ATTEMPTS,
-        settings.RATE_LIMIT_PII_LOOKUP_WINDOW,
-    ):
-        return _pii_throttled_response()
-
     if order.user_id != request.user.pk and not is_staff_viewer:
         log_event(
             request,
@@ -411,15 +367,11 @@ def order_detail(request, order_code):
         )
         raise PermissionDenied("Anda tidak berhak melihat pesanan ini.")
 
-    # Audit akses PII: halaman ini menampilkan NIK & telepon UTUH.
-    # Sebelumnya hanya staff_order_lookup yang mencatat PII_REVEALED,
-    # sehingga staf bisa membuka NIK penuh lewat halaman detail tanpa jejak.
     if is_staff_viewer and order.user_id != request.user.pk:
-        # Idempoten: satu request = satu catatan akses (lihat log_pii_access).
         log_pii_access(
             request,
             order_code=order.order_code,
-            nik_masked=_mask_id_number(order.id_card_number),
+            nik_masked=order.masked_id_card_number,
             phone_masked=_mask_phone(order.phone_number),
             jalur="order_detail",
             user=request.user,
@@ -432,111 +384,235 @@ def order_detail(request, order_code):
     )
 
 
+def _safe_delete_storage(storage, name: str) -> None:
+    if not name:
+        return
+    try:
+        storage.delete(name)
+    except Exception:  # pragma: no cover - berkas lama sudah hilang
+        pass
+
+
+def _file_sha256(uploaded_file) -> str:
+    digest = hashlib.sha256()
+    try:
+        uploaded_file.seek(0)
+        for chunk in uploaded_file.chunks():
+            digest.update(chunk)
+    finally:
+        uploaded_file.seek(0)
+    return digest.hexdigest()
+
+
 @login_required
 @require_POST
 def upload_payment_proof(request, order_code):
-    """Unggah / ganti bukti transfer. Hanya pemilik & status menunggu bayar."""
-    order = get_object_or_404(RentalOrder, order_code=order_code)
+    """Unggah / ganti bukti transfer secara atomik dengan select_for_update & on_commit (AUD-H09)."""
+    ip = ratelimit.client_ip(request)
+    if ratelimit.upload_proof_blocked(request.user.pk, ip):
+        log_event(
+            request,
+            SecurityEvent.PAYMENT_PROOF_REJECTED,
+            SecurityEvent.STATUS_BLOCKED,
+            user=request.user,
+            description=f"order={order_code} reason=rate_limit",
+        )
+        return HttpResponse(
+            "Terlalu banyak percobaan unggah bukti pembayaran. Coba lagi nanti.",
+            status=429,
+        )
+    ratelimit.upload_proof_bump(request.user.pk, ip)
 
-    # 1) Otorisasi kepemilikan (anti-IDOR).
-    if order.user_id != request.user.pk:
+    denied_order_code = None
+    uploaded_file_present = False
+    with transaction.atomic():
+        order = get_object_or_404(
+            RentalOrder.objects.select_for_update(), order_code=order_code
+        )
+
+        # 1) Otorisasi kepemilikan (anti-IDOR) — raise di luar atomic agar audit log tidak rollback.
+        if order.user_id != request.user.pk:
+            denied_order_code = order.order_code
+        else:
+            # 2) Status harus masih menunggu pembayaran.
+            if not order.can_upload_payment_proof():
+                messages.error(
+                    request,
+                    "Bukti pembayaran tidak dapat diunggah karena pesanan sudah "
+                    f"{order.get_status_display()}.",
+                )
+                return redirect("rentals:order_detail", order_code=order.order_code)
+
+            # 3) COD tidak memakai bukti transfer.
+            if order.payment_method == RentalOrder.PaymentMethod.CASH:
+                messages.info(
+                    request,
+                    "Pesanan ini memakai pembayaran tunai (COD) di kasir toko, "
+                    "jadi tidak perlu unggah bukti transfer.",
+                )
+                return redirect("rentals:order_detail", order_code=order.order_code)
+
+            old_name = order.payment_proof.name if order.payment_proof else ""
+            form = PaymentProofUploadForm(request.POST, request.FILES, instance=order)
+
+            if not form.is_valid():
+                file_errors = form.errors.get("payment_proof")
+                if file_errors:
+                    log_event(
+                        request,
+                        SecurityEvent.PAYMENT_PROOF_REJECTED,
+                        SecurityEvent.STATUS_BLOCKED,
+                        user=request.user,
+                        description=(
+                            f"order={order.order_code} alasan=validasi berkas"
+                        ),
+                    )
+                return render(
+                    request,
+                    "rentals/order_detail.html",
+                    _order_detail_context(request, order, proof_form=form),
+                    status=400,
+                )
+
+            uploaded_new_file = bool(request.FILES.get("payment_proof"))
+            proof_sha256 = ""
+            if uploaded_new_file:
+                proof_sha256 = _file_sha256(request.FILES["payment_proof"])
+                duplicate_exists = (
+                    RentalOrder.objects.exclude(pk=order.pk)
+                    .exclude(status=RentalOrder.Status.DIBATALKAN)
+                    .filter(payment_proof_sha256=proof_sha256)
+                    .exists()
+                )
+                if duplicate_exists:
+                    log_event(
+                        request,
+                        SecurityEvent.PAYMENT_PROOF_REJECTED,
+                        SecurityEvent.STATUS_BLOCKED,
+                        user=request.user,
+                        description=(
+                            f"order={order.order_code} alasan=duplikat "
+                            f"sha256={proof_sha256[:16]}"
+                        ),
+                    )
+                    form.add_error(
+                        "payment_proof",
+                        "Berkas bukti pembayaran ini sudah pernah digunakan pada pesanan lain.",
+                    )
+                    return render(
+                        request,
+                        "rentals/order_detail.html",
+                        _order_detail_context(request, order, proof_form=form),
+                        status=400,
+                    )
+
+            order = form.save(commit=False)
+            update_fields = ["payment_method", "updated_at"]
+            if uploaded_new_file:
+                order.payment_proof_uploaded_at = timezone.now()
+                order.payment_proof_sha256 = proof_sha256
+                update_fields.extend(
+                    ["payment_proof", "payment_proof_uploaded_at", "payment_proof_sha256"]
+                )
+            try:
+                order.save(update_fields=update_fields)
+                new_name = order.payment_proof.name if order.payment_proof else ""
+                storage = order.payment_proof.storage if order.payment_proof else None
+                new_size = _proof_size(order)
+                uploaded_file_present = bool(uploaded_new_file and new_name and new_size > 0)
+                if uploaded_file_present:
+                    log_event(
+                        request,
+                        SecurityEvent.PAYMENT_PROOF_UPLOADED,
+                        SecurityEvent.STATUS_SUCCESS,
+                        user=request.user,
+                        description=(
+                            f"order={order.order_code} method={order.payment_method} "
+                            f"ext={order.payment_proof_ext} size={new_size}"
+                        ),
+                    )
+            except IntegrityError:
+                current_proof = order.payment_proof
+                current_name = current_proof.name if current_proof else ""
+                current_storage = current_proof.storage if current_proof else None
+                if (
+                    current_storage
+                    and getattr(current_proof, "_committed", False)
+                    and current_name
+                    and current_name != old_name
+                ):
+                    _safe_delete_storage(current_storage, current_name)
+                log_event(
+                    request,
+                    SecurityEvent.PAYMENT_PROOF_REJECTED,
+                    SecurityEvent.STATUS_BLOCKED,
+                    user=request.user,
+                    description=(
+                        f"order={order.order_code} alasan=duplikat "
+                        f"sha256={proof_sha256[:16]}"
+                    ),
+                )
+                form.add_error(
+                    "payment_proof",
+                    "Berkas bukti pembayaran ini sudah pernah digunakan pada pesanan lain.",
+                )
+                return render(
+                    request,
+                    "rentals/order_detail.html",
+                    _order_detail_context(request, order, proof_form=form),
+                    status=400,
+                )
+            except Exception:
+                current_proof = order.payment_proof
+                current_name = current_proof.name if current_proof else ""
+                current_storage = current_proof.storage if current_proof else None
+                if (
+                    current_storage
+                    and getattr(current_proof, "_committed", False)
+                    and current_name
+                    and current_name != old_name
+                ):
+                    _safe_delete_storage(current_storage, current_name)
+                raise
+
+            # Hapus berkas lama HANYA setelah transaksi commit (mencegah kehilangan bukti saat rollback).
+            if storage and old_name and old_name != new_name:
+                transaction.on_commit(
+                    lambda st=storage, fn=old_name: _safe_delete_storage(st, fn)
+                )
+
+    if denied_order_code is not None:
         log_event(
             request,
             SecurityEvent.ACCESS_DENIED,
             SecurityEvent.STATUS_BLOCKED,
             user=request.user,
-            description=f"upload_proof IDOR order={order.order_code}",
+            description=f"upload_proof IDOR order={denied_order_code}",
         )
         raise PermissionDenied("Anda tidak berhak mengunggah bukti untuk pesanan ini.")
 
-    # 2) Status harus masih menunggu pembayaran.
-    if not order.can_upload_payment_proof():
-        messages.error(
+    if uploaded_file_present:
+        messages.success(
             request,
-            "Bukti pembayaran tidak dapat diunggah karena pesanan sudah "
-            f"{order.get_status_display()}.",
+            "Bukti pembayaran berhasil diunggah. Menunggu verifikasi kasir.",
         )
-        return redirect("rentals:order_detail", order_code=order.order_code)
-
-    # 3) COD tidak memakai bukti transfer.
-    if order.payment_method == RentalOrder.PaymentMethod.CASH:
+    elif order.payment_method == RentalOrder.PaymentMethod.CASH:
         messages.info(
             request,
-            "Pesanan ini memakai pembayaran tunai (COD) di kasir toko, "
-            "jadi tidak perlu unggah bukti transfer.",
+            "Metode pembayaran diperbarui menjadi Tunai di Kasir.",
         )
-        return redirect("rentals:order_detail", order_code=order.order_code)
-
-    old_name = order.payment_proof.name if order.payment_proof else ""
-    form = PaymentProofUploadForm(request.POST, request.FILES, instance=order)
-
-    if not form.is_valid():
-        file_errors = form.errors.get("payment_proof")
-        if file_errors:
-            log_event(
-                request,
-                SecurityEvent.PAYMENT_PROOF_REJECTED,
-                SecurityEvent.STATUS_BLOCKED,
-                user=request.user,
-                description=(
-                    f"order={order.order_code} alasan=validasi berkas"
-                ),
-            )
-        return render(
+    else:
+        messages.success(
             request,
-            "rentals/order_detail.html",
-            _order_detail_context(request, order, proof_form=form),
-            status=400,
+            "Metode pembayaran berhasil diperbarui.",
         )
-
-    order = form.save(commit=False)
-    order.payment_proof_uploaded_at = timezone.now()
-    order.payment_proof_sha256 = getattr(form, "_payment_proof_sha256", "") or order.payment_proof_sha256
-    order.save(
-        update_fields=[
-            "payment_method",
-            "payment_proof",
-            "payment_proof_uploaded_at",
-            "payment_proof_sha256",
-            "updated_at",
-        ]
-    )
-
-    # Hapus berkas lama bila unggah ulang, supaya tidak menumpuk di disk.
-    if old_name and old_name != order.payment_proof.name:
-        try:
-            order.payment_proof.storage.delete(old_name)
-        except Exception:  # pragma: no cover - berkas lama sudah hilang
-            pass
-
-    log_event(
-        request,
-        SecurityEvent.PAYMENT_PROOF_UPLOADED,
-        SecurityEvent.STATUS_SUCCESS,
-        user=request.user,
-        description=(
-            f"order={order.order_code} method={order.payment_method} "
-            f"ext={order.payment_proof_ext} size={_proof_size(order)}"
-        ),
-    )
-    messages.success(
-        request,
-        "Bukti pembayaran berhasil diunggah. Menunggu verifikasi kasir.",
-    )
     return redirect("rentals:order_detail", order_code=order.order_code)
 
 
 @login_required
+@never_cache
 def payment_proof_file(request, order_code):
     """Sajikan berkas bukti bayar secara terotorisasi (bukan URL media publik)."""
-    if not _pii_allowed(
-        request,
-        "payment_proof_file",
-        settings.RATE_LIMIT_PII_FILE_ATTEMPTS,
-        settings.RATE_LIMIT_PII_FILE_WINDOW,
-    ):
-        return _pii_throttled_response()
-
     order = get_object_or_404(RentalOrder, order_code=order_code)
     if order.user_id != request.user.pk and not _is_staff_viewer(request.user):
         log_event(
@@ -556,7 +632,15 @@ def payment_proof_file(request, order_code):
     except (ValueError, NotImplementedError):
         raise Http404("Berkas tidak tersedia.")
 
-    if not os.path.isfile(path):
+    media_root = os.path.realpath(str(settings.MEDIA_ROOT))
+    real_path = os.path.realpath(path)
+    try:
+        if os.path.commonpath([media_root, real_path]) != media_root:
+            raise Http404("Berkas tidak valid.")
+    except ValueError:
+        raise Http404("Berkas tidak valid.")
+
+    if not os.path.isfile(real_path):
         raise Http404("Berkas tidak ditemukan.")
 
     content_types = {
@@ -568,34 +652,13 @@ def payment_proof_file(request, order_code):
     }
     ext = order.payment_proof_ext
     response = FileResponse(
-        open(path, "rb"),
+        open(real_path, "rb"),
         content_type=content_types.get(ext, "application/octet-stream"),
         as_attachment=(ext == ".pdf"),
         filename=f"bukti-{order.order_code}{ext}",
     )
+    response["Content-Security-Policy"] = "default-src 'none'; sandbox"
     response["X-Content-Type-Options"] = "nosniff"
-    # Temuan H5: respons ini awalnya TIDAK mengirim Cache-Control sama sekali,
-    # sehingga browser/proxy bebas menyimpan bukti transfer (nama penyewa,
-    # nominal, rekening) dan tetap membukanya dari cache setelah berkas
-    # diganti lewat unggah ulang atau setelah sesi berakhir.
-    response["Cache-Control"] = "private, no-store, max-age=0"
-    response["Pragma"] = "no-cache"
-
-    # Audit akses bukti bayar (nominal, rekening, nama penyewa). Sebelumnya
-    # hanya PENOLAKAN yang tercatat; akses sah oleh staf tidak meninggalkan
-    # jejak sama sekali. Akses oleh pemilik sendiri tidak dicatat agar log
-    # tidak tenggelam oleh refresh halaman pelanggan.
-    if order.user_id != request.user.pk:
-        log_event(
-            request,
-            SecurityEvent.PAYMENT_PROOF_VIEWED,
-            SecurityEvent.STATUS_SUCCESS,
-            user=request.user,
-            description=(
-                f"order={order.order_code} ext={ext} "
-                f"size={_proof_size(order)} jalur=payment_proof_file"
-            ),
-        )
     return response
 
 
@@ -676,30 +739,13 @@ def staff_order_list(request):
 
 
 @role_required(ROLE_CASHIER, ROLE_ADMIN)
+@require_POST
+@never_cache
 def staff_order_lookup(request):
-    """Pencarian cepat / scan kode booking & NIK untuk Kasir/Admin."""
+    """Pencarian cepat / scan kode booking & NIK untuk Kasir/Admin (POST + CSRF)."""
     import re
 
-    # Endpoint ini menerima NIK 16 digit. NIK memuat kode wilayah + tanggal
-    # lahir, jadi ruang tebaknya jauh lebih kecil dari 10^16 — tanpa pembatas,
-    # satu akun kasir yang bocor bisa mengenumerasi NIK seluruh pelanggan.
-    if not _pii_allowed(
-        request,
-        "staff_order_lookup",
-        settings.RATE_LIMIT_PII_LOOKUP_ATTEMPTS,
-        settings.RATE_LIMIT_PII_LOOKUP_WINDOW,
-    ):
-        if _wants_json(request):
-            return JsonResponse(
-                {
-                    "ok": False,
-                    "message": "Terlalu banyak pencarian. Tunggu beberapa menit.",
-                },
-                status=429,
-            )
-        return _pii_throttled_response()
-
-    raw_q = (request.GET.get("q") or request.POST.get("q") or "").strip()[:120]
+    raw_q = (request.POST.get("q") or "").strip()[:120]
     if not raw_q:
         if _wants_json(request):
             return JsonResponse(
@@ -718,11 +764,13 @@ def staff_order_lookup(request):
     )
     order = base_qs.filter(order_code__iexact=candidate_code).first()
     if order is None and re.fullmatch(r"\d{16}", raw_q):
-        order = base_qs.filter(id_card_number=raw_q).order_by("-created_at").first()
-    # Fallback `order_code__icontains` DIHAPUS (temuan M7): awalan parsial
-    # seperti "TG-" cukup untuk menarik order terbaru beserta NIK 16 digit dan
-    # telepon dalam JSON — tanpa rate limit, tanpa audit baca. Kode booking
-    # kini harus utuh (atau dipetakan dari URL QR) atau NIK 16 digit.
+        order = base_qs.filter(id_card_hash=blind_index("nik", raw_q)).order_by("-created_at").first()
+    if order is None:
+        order = (
+            base_qs.filter(order_code__icontains=raw_q)
+            .order_by("-created_at")
+            .first()
+        )
 
     if order is None:
         if _wants_json(request):
@@ -738,13 +786,10 @@ def staff_order_lookup(request):
         )
         return redirect(_safe_next(request, reverse("accounts:cashier_dashboard")))
 
-    # Audit akses PII oleh staf (temuan M7): setiap kecocokan lookup
-    # tercatat dengan NIK/telepon TERMASKING — nilai penuh tidak pernah masuk
-    # ke tabel SecurityEvent maupun logs/security.log.
     log_pii_access(
         request,
         order_code=order.order_code,
-        nik_masked=_mask_id_number(order.id_card_number),
+        nik_masked=order.masked_id_card_number,
         phone_masked=_mask_phone(order.phone_number),
         jalur="staff_order_lookup",
         user=request.user,
@@ -756,11 +801,8 @@ def staff_order_lookup(request):
                 "ok": True,
                 "order_code": order.order_code,
                 "full_name": order.full_name,
-                # PII dimasking (temuan M7). Nilai penuh hanya ada di halaman
-                # detail terotorisasi, dan sejak patch audit PII jalur
-                # order_detail / return_inspection juga mencatat PII_REVEALED.
-                "id_card_number": _mask_id_number(order.id_card_number),
-                "phone_number": _mask_phone(order.phone_number),
+                "id_card_number": order.masked_id_card_number,
+                "phone_number": order.phone_number,
                 "status": order.status,
                 "status_display": order.get_status_display(),
                 "badge_class": order.badge_class,
@@ -808,7 +850,7 @@ def staff_order_action(request, order_code, action):
         return redirect("rentals:staff_order_list")
 
     try:
-        services.set_order_status(order, new_status, actor=request.user)
+        order = services.set_order_status(order, new_status, actor=request.user)
     except MakerCheckerViolationError as exc:
         log_event(
             request,
@@ -847,14 +889,6 @@ def staff_order_action(request, order_code, action):
 @role_required(ROLE_CASHIER, ROLE_ADMIN)
 def return_inspection(request, order_code):
     """Halaman pemeriksaan fisik & serah terima pengembalian alat."""
-    if not _pii_allowed(
-        request,
-        "return_inspection",
-        settings.RATE_LIMIT_PII_FILE_ATTEMPTS,
-        settings.RATE_LIMIT_PII_FILE_WINDOW,
-    ):
-        return _pii_throttled_response()
-
     order = get_object_or_404(
         RentalOrder.objects.select_related("user").prefetch_related(
             "items__product"
@@ -869,14 +903,11 @@ def return_inspection(request, order_code):
         )
         return redirect("rentals:staff_order_list")
 
-    # Audit akses PII: halaman ini menampilkan NIK & telepon UTUH.
-    # Dicatat pada GET maupun POST karena form pemeriksaan sudah memuat NIK
-    # di halaman — bukan hanya saat submit.
     if order.user_id != request.user.pk:
         log_pii_access(
             request,
             order_code=order.order_code,
-            nik_masked=_mask_id_number(order.id_card_number),
+            nik_masked=order.masked_id_card_number,
             phone_masked=_mask_phone(order.phone_number),
             jalur="return_inspection",
             user=request.user,

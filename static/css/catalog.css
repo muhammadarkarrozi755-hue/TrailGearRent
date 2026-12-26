@@ -554,8 +554,8 @@
   border-radius: 12px;
   border: 1px solid var(--border);
   background-color: var(--neutral-100);
-  background-size: cover;
-  background-position: center;
+  object-fit: cover;
+  display: block;
 }
 
 .detail-category {

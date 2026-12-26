@@ -11,9 +11,10 @@ supaya view tetap tipis dan konsisten:
 Tidak ada dependency eksternal: murni Django ORM + transaksi database.
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 from django.db import transaction
+from django.utils import timezone
 
 from catalog.models import InventoryLog, Product
 
@@ -27,6 +28,8 @@ from .models import Cart, CartItem, RentalOrder, RentalOrderItem
 
 MIN_DURATION = 1
 MAX_DURATION = 30
+MAX_BOOKING_ADVANCE_DAYS = 365
+MAX_DAMAGE_FEE = 100_000_000
 
 
 class CartError(Exception):
@@ -63,24 +66,38 @@ def _ensure_session_key(request) -> str:
 
 
 def _merge_cart(source: Cart, target: Cart):
-    """Pindahkan item source ke target lalu hapus source."""
-    for item in source.items.select_related("product"):
-        existing = target.items.filter(
-            product=item.product,
-            start_date=item.start_date,
-            duration_days=item.duration_days,
-        ).first()
-        if existing:
-            existing.quantity = min(
-                existing.quantity + item.quantity,
-                max(existing.product.available_stock, 1),
-            )
-            existing.save(update_fields=["quantity", "updated_at"])
-            item.delete()
-        else:
-            item.cart = target
-            item.save(update_fields=["cart", "updated_at"])
-    source.delete()
+    """Pindahkan item source ke target secara atomik lalu hapus source (AUD-H09)."""
+    if source.pk == target.pk:
+        return
+    with transaction.atomic():
+        locked_ids = sorted({source.pk, target.pk})
+        locked_map = {
+            c.pk: c
+            for c in Cart.objects.select_for_update()
+            .filter(pk__in=locked_ids)
+            .order_by("pk")
+        }
+        src = locked_map.get(source.pk)
+        tgt = locked_map.get(target.pk)
+        if src is None or tgt is None:
+            return
+        for item in src.items.select_related("product").order_by("pk"):
+            existing = tgt.items.filter(
+                product=item.product,
+                start_date=item.start_date,
+                duration_days=item.duration_days,
+            ).first()
+            if existing:
+                existing.quantity = min(
+                    existing.quantity + item.quantity,
+                    max(existing.product.available_stock, 1),
+                )
+                existing.save(update_fields=["quantity", "updated_at"])
+                item.delete()
+            else:
+                item.cart = tgt
+                item.save(update_fields=["cart", "updated_at"])
+        src.delete()
 
 
 def _session_cart(request, create: bool = True):
@@ -131,15 +148,24 @@ def get_cart(request, create: bool = True):
     return _session_cart(request, create=create)
 
 
+def _validate_start_date(start_date) -> None:
+    if start_date is None:
+        raise CartError("Tanggal pengambilan wajib diisi.")
+    today = date.today()
+    if start_date < today:
+        raise CartError("Tanggal pengambilan tidak boleh di masa lalu.")
+    if start_date > today + timedelta(days=MAX_BOOKING_ADVANCE_DAYS):
+        raise CartError(
+            f"Tanggal pengambilan maksimal {MAX_BOOKING_ADVANCE_DAYS} hari ke depan."
+        )
+
+
 def add_item_to_cart(cart: Cart, product: Product, *, start_date, duration_days, quantity) -> CartItem:
     """Tambah item ke keranjang; gabungkan bila slot (produk+tgl+durasi) sama."""
     if not product.is_active:
         raise CartError("Peralatan ini sedang tidak tersedia untuk disewa.")
 
-    if start_date is None:
-        raise CartError("Tanggal pengambilan wajib diisi.")
-    if start_date < date.today():
-        raise CartError("Tanggal pengambilan tidak boleh di masa lalu.")
+    _validate_start_date(start_date)
 
     try:
         duration_days = int(duration_days)
@@ -237,10 +263,7 @@ def update_cart_schedule(cart: Cart, start_date, duration_days) -> Cart:
     supaya unique constraint (cart, product, start_date, duration) tidak
     bentrok saat semua baris diubah ke slot yang sama.
     """
-    if start_date is None:
-        raise CartError("Tanggal ambil wajib diisi.")
-    if start_date < date.today():
-        raise CartError("Tanggal ambil tidak boleh di masa lalu.")
+    _validate_start_date(start_date)
     try:
         duration_days = int(duration_days)
     except (TypeError, ValueError):
@@ -295,11 +318,17 @@ def cart_is_valid(cart: Cart):
     if not items:
         problems.append("Keranjang masih kosong.")
         return problems
+    today = timezone.localdate()
     totals = {}
     for item in items:
         totals[item.product_id] = totals.get(item.product_id, 0) + item.quantity
     for item in items:
         product = item.product
+        if item.start_date < today:
+            problems.append(
+                f"Tanggal ambil {product.name} ({item.start_date:%d-%m-%Y}) sudah terlewat. "
+                "Perbarui jadwal di keranjang."
+            )
         if not product.is_active:
             problems.append(f"{product.name} sudah tidak aktif.")
         elif totals[item.product_id] > product.available_stock:
@@ -314,27 +343,57 @@ def cart_is_valid(cart: Cart):
 # Checkout
 # ---------------------------------------------------------------------------
 def create_order_from_cart(cart: Cart, user, data: dict) -> RentalOrder:
-    """Ubah Cart menjadi RentalOrder. Cart dikosongkan bila berhasil."""
-    problems = cart_is_valid(cart)
-    if problems:
-        raise StockError(" ".join(problems))
-
-    items = list(cart.items.select_related("product"))
-    if not items:
-        raise CartError("Keranjang masih kosong.")
-
-    first_start = min(item.start_date for item in items)
-    last_return = max(item.return_date for item in items)
+    """Ubah Cart menjadi RentalOrder secara atomik; jadwal diturunkan mutlak dari keranjang (AUD-H02/H09)."""
+    today = timezone.localdate()
 
     with transaction.atomic():
+        locked_cart = Cart.objects.select_for_update().get(pk=cart.pk)
+        items = list(
+            locked_cart.items.select_related("product").order_by("product_id", "pk")
+        )
+        if not items:
+            raise CartError("Keranjang masih kosong.")
+
+        product_ids = sorted({item.product_id for item in items})
+        locked_products = {
+            p.pk: p
+            for p in Product.objects.select_for_update()
+            .filter(pk__in=product_ids)
+            .order_by("pk")
+        }
+
+        totals = {}
+        for item in items:
+            totals[item.product_id] = totals.get(item.product_id, 0) + item.quantity
+
+        problems = []
+        for item in items:
+            product = locked_products[item.product_id]
+            if item.start_date < today:
+                problems.append(
+                    f"Tanggal ambil {product.name} ({item.start_date:%d-%m-%Y}) sudah terlewat."
+                )
+            if not product.is_active:
+                problems.append(f"{product.name} sudah tidak aktif.")
+            elif totals[item.product_id] > product.available_stock:
+                problems.append(
+                    f"Stok {product.name} hanya {product.available_stock} unit, "
+                    f"sedangkan di keranjang {totals[item.product_id]} unit."
+                )
+        if problems:
+            raise StockError(" ".join(problems))
+
+        first_start = min(item.start_date for item in items)
+        last_return = max(item.return_date for item in items)
+
         order = RentalOrder.objects.create(
             user=user,
             full_name=data["full_name"],
             phone_number=data["phone_number"],
             id_card_number=data["id_card_number"],
             id_card_type=data["id_card_type"],
-            pickup_plan_date=data.get("pickup_plan_date") or first_start,
-            return_plan_date=data.get("return_plan_date") or last_return,
+            pickup_plan_date=first_start,
+            return_plan_date=last_return,
             payment_method=data.get("payment_method")
             or RentalOrder.PaymentMethod.TRANSFER_BCA,
             notes=data.get("notes", "").strip(),
@@ -342,10 +401,11 @@ def create_order_from_cart(cart: Cart, user, data: dict) -> RentalOrder:
         )
         rental_total = 0
         for item in items:
+            product = locked_products[item.product_id]
             order_item = RentalOrderItem.objects.create(
                 order=order,
-                product=item.product,
-                unit_price=item.product.price_per_day,
+                product=product,
+                unit_price=product.price_per_day,
                 quantity=item.quantity,
                 duration_days=item.duration_days,
             )
@@ -360,7 +420,7 @@ def create_order_from_cart(cart: Cart, user, data: dict) -> RentalOrder:
                 "updated_at",
             ]
         )
-        cart.items.all().delete()
+        locked_cart.items.all().delete()
 
     return order
 
@@ -377,7 +437,7 @@ STATUS_TRANSITIONS = {
         RentalOrder.Status.DIAMBIL,
         RentalOrder.Status.DIBATALKAN,
     },
-    RentalOrder.Status.DIAMBIL: {RentalOrder.Status.KEMBALI},
+    RentalOrder.Status.DIAMBIL: set(),
     RentalOrder.Status.KEMBALI: set(),
     RentalOrder.Status.DIBATALKAN: set(),
 }
@@ -447,6 +507,27 @@ def _deduct_stock(order: RentalOrder, actor=None):
         )
 
 
+def _schedule_proof_cleanup(order: RentalOrder) -> list[str]:
+    """Kosongkan bukti bayar & jadwalkan hapus berkas fisik setelah transaksi commit."""
+    proof = getattr(order, "payment_proof", None)
+    name = proof.name if proof else ""
+    storage = proof.storage if proof and name else None
+    if not name and order.payment_proof_uploaded_at is None and not order.payment_proof_sha256:
+        return []
+    if storage and name:
+        def _delete(st=storage, fn=name):
+            try:
+                st.delete(fn)
+            except Exception:  # pragma: no cover
+                pass
+
+        transaction.on_commit(_delete)
+    order.payment_proof = ""
+    order.payment_proof_uploaded_at = None
+    order.payment_proof_sha256 = ""
+    return ["payment_proof", "payment_proof_uploaded_at", "payment_proof_sha256"]
+
+
 def _restore_stock(order: RentalOrder, actor=None):
     for item in order.items.select_related("product"):
         product = Product.objects.select_for_update().get(pk=item.product_id)
@@ -481,16 +562,31 @@ def set_order_status(order: RentalOrder, new_status: str, actor=None) -> RentalO
             and getattr(actor, "is_authenticated", False)
             and order.user_id is not None
             and order.user_id == actor.pk
-            and new_status
-            in (
-                RentalOrder.Status.DIKONFIRMASI,
-                RentalOrder.Status.DIAMBIL,
-                RentalOrder.Status.KEMBALI,
+            and (
+                new_status
+                in (
+                    RentalOrder.Status.DIKONFIRMASI,
+                    RentalOrder.Status.DIAMBIL,
+                    RentalOrder.Status.KEMBALI,
+                )
+                or (
+                    new_status == RentalOrder.Status.DIBATALKAN
+                    and order.status
+                    in (
+                        RentalOrder.Status.DIKONFIRMASI,
+                        RentalOrder.Status.DIAMBIL,
+                    )
+                )
             )
         ):
             raise MakerCheckerViolationError(
                 "Pelanggaran Maker-Checker: Pembuat pesanan (Maker) tidak diizinkan "
-                "memverifikasi atau menyetujui pesanannya sendiri (Checker harus staf berbeda)."
+                "memverifikasi, menyetujui, atau membatalkan pesanan terkonfirmasi miliknya sendiri "
+                "(Checker harus staf berbeda)."
+            )
+        if new_status == RentalOrder.Status.KEMBALI:
+            raise OrderTransitionError(
+                "Pengembalian alat wajib diproses melalui pemeriksaan fisik (complete_return)."
             )
         allowed = STATUS_TRANSITIONS.get(order.status, set())
         if new_status not in allowed:
@@ -508,7 +604,14 @@ def set_order_status(order: RentalOrder, new_status: str, actor=None) -> RentalO
             order.stock_deducted = False
 
         order.status = new_status
-        order.save(update_fields=["status", "stock_deducted", "updated_at"])
+        update_fields = ["status", "stock_deducted", "updated_at"]
+        if new_status == RentalOrder.Status.DIBATALKAN:
+            update_fields.extend(_schedule_proof_cleanup(order))
+        if order.apply_id_card_redaction():
+            update_fields.extend(
+                ["id_card_number", "id_card_hash", "id_card_last4", "id_card_masked_at"]
+            )
+        order.save(update_fields=update_fields)
     return order
 
 
@@ -594,6 +697,10 @@ def complete_return(
                 raise ReturnValidationError("Nominal biaya kerusakan harus angka.")
             if fee < 0:
                 raise ReturnValidationError("Biaya kerusakan tidak boleh negatif.")
+            if fee > MAX_DAMAGE_FEE:
+                raise ReturnValidationError(
+                    f"Biaya kerusakan maksimal Rp {MAX_DAMAGE_FEE:,} per item."
+                )
             if condition not in dict(item.Condition.choices):
                 raise ReturnValidationError("Kondisi barang tidak dikenal.")
 
@@ -665,21 +772,24 @@ def complete_return(
         order.returned_by_staff = actor if getattr(actor, "is_authenticated", False) else None
         order.status = RentalOrder.Status.KEMBALI
         order.stock_deducted = False
-        order.save(
-            update_fields=[
-                "actual_return_date",
-                "overdue_days",
-                "overdue_fine",
-                "damage_fine",
-                "total_fine",
-                "fine_payment_status",
-                "return_notes",
-                "returned_by_staff",
-                "status",
-                "stock_deducted",
-                "updated_at",
-            ]
-        )
+        update_fields = [
+            "actual_return_date",
+            "overdue_days",
+            "overdue_fine",
+            "damage_fine",
+            "total_fine",
+            "fine_payment_status",
+            "return_notes",
+            "returned_by_staff",
+            "status",
+            "stock_deducted",
+            "updated_at",
+        ]
+        if order.apply_id_card_redaction():
+            update_fields.extend(
+                ["id_card_number", "id_card_hash", "id_card_last4", "id_card_masked_at"]
+            )
+        order.save(update_fields=update_fields)
     return order
 
 
@@ -704,7 +814,12 @@ def settle_fine(order: RentalOrder, actor) -> RentalOrder:
         if order.fine_payment_status == RentalOrder.FinePaymentStatus.LUNAS:
             raise ReturnValidationError("Denda pesanan ini sudah lunas.")
         order.fine_payment_status = RentalOrder.FinePaymentStatus.LUNAS
-        order.save(update_fields=["fine_payment_status", "updated_at"])
+        update_fields = ["fine_payment_status", "updated_at"]
+        if order.apply_id_card_redaction():
+            update_fields.extend(
+                ["id_card_number", "id_card_hash", "id_card_last4", "id_card_masked_at"]
+            )
+        order.save(update_fields=update_fields)
     return order
 
 
@@ -736,7 +851,13 @@ def cancel_order_by_customer(order: RentalOrder, actor) -> RentalOrder:
             order.stock_deducted = False
 
         order.status = RentalOrder.Status.DIBATALKAN
-        order.save(update_fields=["status", "stock_deducted", "updated_at"])
+        update_fields = ["status", "stock_deducted", "updated_at"]
+        update_fields.extend(_schedule_proof_cleanup(order))
+        if order.apply_id_card_redaction():
+            update_fields.extend(
+                ["id_card_number", "id_card_hash", "id_card_last4", "id_card_masked_at"]
+            )
+        order.save(update_fields=update_fields)
     return order
 
 
@@ -778,6 +899,7 @@ def reject_payment_proof(order: RentalOrder, actor, reason: str = "") -> RentalO
 
         order.payment_proof = ""
         order.payment_proof_uploaded_at = None
+        order.payment_proof_sha256 = ""
         if clean_reason:
             prefix = f"[Bukti ditolak: {clean_reason}]"
             order.return_notes = prefix
@@ -785,6 +907,7 @@ def reject_payment_proof(order: RentalOrder, actor, reason: str = "") -> RentalO
                 update_fields=[
                     "payment_proof",
                     "payment_proof_uploaded_at",
+                    "payment_proof_sha256",
                     "return_notes",
                     "updated_at",
                 ]
@@ -794,6 +917,7 @@ def reject_payment_proof(order: RentalOrder, actor, reason: str = "") -> RentalO
                 update_fields=[
                     "payment_proof",
                     "payment_proof_uploaded_at",
+                    "payment_proof_sha256",
                     "updated_at",
                 ]
             )

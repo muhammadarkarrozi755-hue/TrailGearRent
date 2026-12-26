@@ -97,8 +97,15 @@ class Command(BaseCommand):
         if options["vacuum"]:
             # VACUUM tidak boleh berjalan di dalam transaksi.
             connection.close()
-            with connection.cursor() as cursor:
-                cursor.execute("VACUUM (ANALYZE) secops_requestevent")
-            self.stdout.write("vacuum: selesai")
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("VACUUM (ANALYZE) secops_requestevent")
+                self.stdout.write("vacuum: selesai")
+            except Exception as exc:
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"vacuum: dilewati (butuh owner tabel / role postgres): {exc}"
+                    )
+                )
 
         self.stdout.write(self.style.SUCCESS(f"selesai: {deleted} baris telemetri dihapus"))

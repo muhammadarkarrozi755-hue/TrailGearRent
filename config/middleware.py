@@ -1,41 +1,39 @@
-"""Middleware ketahanan layanan (patch H-01 & H-02 pentest 2026-12-22).
+"""Middleware ketahanan layanan (patch H-01 & H-02).
 
-Dua middleware di file ini menutup dua temuan laporan pentest:
+Dua middleware di file ini menutup dua celah ketahanan operasional:
 
 H-01 — SafeErrorMiddleware
-    Halaman error teknis Django (technical 500/404) membocorakan settings
+    Halaman error teknis Django (technical 500/404) membocorkan settings
     lengkap, env, path absolut, dan cuplikan kode sumber. Middleware ini
-    menangkap exception DI TENGAH rantai respons sehingga halaman teknis
-    tidak pernah dirender — pengunjung hanya melihat template aman
-    (404.html / 500.html / 503.html) + kode referensi untuk insiden.
-    Traceback lengkap tetap tersedia bagi developer lewat logger
-    ``django.request`` (console + logs/security.log).
-
-    CATATAN PENTING: Django mengubah exception menjadi halaman teknis DEBUG
-    sebelum exception sampai ke middleware (technical_500_response). Karena
-    itu settings.py juga menyetel DEBUG_PROPAGATE_EXCEPTIONS=True supaya
-    exception benar-benar mencapai middleware ini.
+    menangkap exception di rantai paling luar sehingga halaman teknis tidak
+    pernah dirender — pengunjung hanya melihat template aman
+    (400.html / 403.html / 404.html / 500.html / 503.html) + kode referensi.
+    Traceback lengkap tetap dicatat melalui logger ``django.request``.
 
 H-02 — ConcurrencyGuardMiddleware
-    Beban burst (mis. scan otomatis) membuat jumlah koneksi PostgreSQL
-    melebihi batas peran (`too many connections for role "tg_user"`)
-    sehingga SELURUH halaman ikut 500. Guard ini membatasi jumlah request
-    non-aset yang berjalan serentak dalam satu worker. Kelebihannya ditolak
-    dengan 503 + Retry-After — backpressure yang jujur, bukan 500 liar.
-
-Keduanya sengaja TIDAK memakai mekanisme exception-reporting Django agar
-tidak bisa dilewati oleh konfigurasi DEBUG yang keliru.
+    Beban burst membuat jumlah koneksi PostgreSQL melebihi batas peran
+    (``too many connections``) sehingga seluruh halaman ikut 500. Guard ini
+    membatasi jumlah request non-aset yang berjalan serentak per worker dan
+    mengembalikan 503 + Retry-After sebagai backpressure.
 """
 
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 import uuid
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, SuspiciousOperation
+from django.core.signals import (
+    got_request_exception,
+    request_finished,
+    request_started,
+)
+from django.db import close_old_connections as _django_close_old_connections
+from django.db import connections as _connections
 from django.db.utils import InterfaceError, OperationalError
 from django.http import Http404, HttpResponse
 from django.template import loader
@@ -50,34 +48,33 @@ def _error_ref() -> str:
     return uuid.uuid4().hex[:8].upper()
 
 
-class SafeErrorMiddleware:
-    """Ubah setiap exception menjadi halaman error generik yang aman.
+def _record_last_exception(sender, request=None, **kwargs):
+    if request is not None:
+        exc = sys.exc_info()[1]
+        if exc is not None:
+            request._tg_last_exc = exc
 
-    Aturan:
-    * ``Http404``  -> template ``404.html``, status 404.
-    * ``OperationalError``/``InterfaceError`` (DB tidak tersedia, pool
-      habis) -> template ``503.html`` + ``Retry-After`` (layanan sibuk,
-      coba lagi) — bukan 500 yang menyesatkan.
-    * Exception lain -> template ``500.html`` dengan kode referensi.
-    * Traceback penuh SELALU masuk log dengan kode referensi yang sama.
-    * ``settings.TECH_ERRORS=True`` mengembalikan perilaku lama
-      (exception diteruskan ke handler Django -> halaman teknis).
-      Penyimpangan ini hanya untuk sesi debugging lokal.
-    """
+
+got_request_exception.connect(
+    _record_last_exception,
+    dispatch_uid="config.middleware.record_last_exception",
+)
+
+
+class SafeErrorMiddleware:
+    """Ubah setiap exception menjadi halaman error generik yang aman."""
+
+    _DEBUG_MARKERS = (
+        b"NONE,NOARCHIVE",
+        b"You're seeing this error because you have <code>DEBUG = True</code>",
+    )
 
     def __init__(self, get_response):
         self.get_response = get_response
         self.retry_after = getattr(settings, "DB_RETRY_AFTER_SECONDS", 30)
 
     def _should_reraise(self):
-        """Dibaca saat exception terjadi, bukan saat __init__.
-
-        Saat test suite berjalan exception HARUS tetap terlempar supaya
-        kegagalan test tidak tertelan diam-diam; test middleware halaman
-        error meng-override SAFE_ERRORS_TESTING=True. Membaca settings di
-        __init__ membuat override tidak berpengaruh karena middleware chain
-        dibangun sekali di awal.
-        """
+        """Dibaca saat exception terjadi agar override_settings di test bekerja."""
         if getattr(settings, "TECH_ERRORS", False):
             return True
         return getattr(settings, "TESTING", False) and not getattr(
@@ -88,9 +85,9 @@ class SafeErrorMiddleware:
         try:
             response = self.get_response(request)
         except Http404:
-            return self._page(request, "404.html", status=404)
+            return self._page(request, "404.html", status=404, ref=_error_ref())
         except PermissionDenied:
-            return self._page(request, "403.html", status=403)
+            return self._page(request, "403.html", status=403, ref=_error_ref())
         except SuspiciousOperation as exc:
             ref = _error_ref()
             logger.warning(
@@ -110,14 +107,9 @@ class SafeErrorMiddleware:
             )
             response = self._page(request, "503.html", status=503, ref=ref)
             response["Retry-After"] = str(self.retry_after)
-            # CATATAN: jangan set "Connection: close" — header hop-by-hop
-            # dilarang WSGI (wsgiref assertion / gunicorn menolak), dan
-            # respons 503 akan berubah jadi 500 karenanya.
             return response
         except Exception:
             ref = _error_ref()
-            # logger.exception menuliskan traceback penuh — untuk developer,
-            # bukan untuk pengunjung.
             logger.error(
                 "UNHANDLED ref=%s path=%s method=%s",
                 ref,
@@ -131,23 +123,11 @@ class SafeErrorMiddleware:
 
         return self._sanitize(request, response)
 
-    #: Penanda khas halaman teknis Django (tidak ada di template proyek).
-    _DEBUG_MARKERS = (b'NONE,NOARCHIVE', b"You're seeing this error because you have <code>DEBUG = True</code>")
-
     def _sanitize(self, request, response):
-        """Ganti halaman teknis DEBUG yang dibuat Django SEBELUM middleware.
-
-        Django menangani Http404/SuspiciousOperation di
-        ``response_for_exception`` dan, saat DEBUG=True, langsung merender
-        halaman teknis (technical_404/technical_500) sebagai *respons* —
-        bukan exception. Jadi middleware ini tidak pernah melihatnya.
-        Halaman itu memuat semua pola URL, settings, dan path absolut
-        (persis temuan H-01), karena itu respons tersebut diganti di sini.
-
-        Biaya nol untuk produksi: seluruh blok hanya jalan saat DEBUG=True
-        dan hanya untuk status 4xx/5xx.
-        """
-        if not getattr(settings, "DEBUG", False):
+        """Ganti halaman teknis DEBUG yang dirender Django sebelum middleware."""
+        if not getattr(settings, "DEBUG", False) or getattr(
+            settings, "TECH_ERRORS", False
+        ):
             return response
         if response.status_code not in (400, 403, 404, 500):
             return response
@@ -159,6 +139,20 @@ class SafeErrorMiddleware:
             return response
 
         ref = _error_ref()
+        exc = getattr(request, "_tg_last_exc", None)
+        if response.status_code == 500 and isinstance(
+            exc, (OperationalError, InterfaceError)
+        ):
+            logger.error(
+                "DB_UNAVAILABLE ref=%s path=%s %s",
+                ref,
+                request.path,
+                self._db_message(exc),
+            )
+            sanitized = self._page(request, "503.html", status=503, ref=ref)
+            sanitized["Retry-After"] = str(self.retry_after)
+            return sanitized
+
         logger.warning(
             "DEBUG_PAGE_BLOCKED ref=%s status=%s path=%s",
             ref,
@@ -174,28 +168,18 @@ class SafeErrorMiddleware:
 
     @staticmethod
     def _db_message(exc: Exception) -> str:
-        """Pesan DB dipotong dan parameter dibuang — pesan psycopg bisa
-        memuat SQL/parameter yang tidak boleh masuk log operasional."""
         text = f"{type(exc).__name__}: {exc}"
         return text[:_DB_ERR_LOG_MAX]
 
     def _page(self, request, template, *, status, ref=None):
-        """Render template error dengan Context biasa — BUKAN RequestContext.
-
-        Alasannya: context processor (cart_summary, nav_categories) ikut
-        memakai DB. Saat DB down, RequestContext membuat halaman error ikut
-        meledak — persis kondisi yang harus tetap aman. Template error
-        (404/500/503) memang berdiri sendiri tanpa extends base.html.
-        """
+        """Render template error dengan context statis (tanpa query DB)."""
         try:
             html = loader.render_to_string(template, {"error_ref": ref})
         except Exception:
-            # Template error tidak boleh jadi sumber error baru.
             return HttpResponse(
                 "Service unavailable", status=status, content_type="text/plain"
             )
         response = HttpResponse(html, status=status)
-        # Halaman gangguan tidak boleh menempel di cache bersama.
         response["Cache-Control"] = "no-store"
         if ref:
             response["X-Error-Reference"] = ref
@@ -203,13 +187,7 @@ class SafeErrorMiddleware:
 
 
 class ConcurrencyGuardMiddleware:
-    """Batasi request serentak per worker (backpressure, bukan collapse).
-
-    Setiap slot yang menunggu lebih dari ``MAX_CONCURRENT_REQUESTS_WAIT``
-    detik ditolak dengan 503 + Retry-After. Batas ini juga membatasi
-    jumlah koneksi DB per worker (1 koneksi aktif per request), sehingga
-    burst besar tidak lagi menghabiskan batas koneksi PostgreSQL.
-    """
+    """Batasi request non-aset serentak per worker (backpressure 503)."""
 
     def __init__(self, get_response):
         self.get_response = get_response
@@ -218,8 +196,6 @@ class ConcurrencyGuardMiddleware:
             getattr(settings, "MAX_CONCURRENT_REQUESTS_WAIT", 2.0)
         )
         self.retry_after = getattr(settings, "RETRY_AFTER_SECONDS", 15)
-        # BoundedSemaphore dipilih agar bug release() ganda langsung meledak
-        # di pengujian, bukan diam-diam melewati batas.
         self._slots = threading.BoundedSemaphore(self.limit)
         self._rejects = 0
         self._lock = threading.Lock()
@@ -239,29 +215,30 @@ class ConcurrencyGuardMiddleware:
                 self._rejects,
                 self.limit,
             )
-            response = self._reject(request)
-            return response
+            return self._reject()
 
         started = time.monotonic()
         try:
             return self.get_response(request)
         finally:
             self._slots.release()
-            # Durasi ekstrem dicatat: sinyal dini query lambat / jam pasir.
             elapsed = time.monotonic() - started
             if elapsed > 10:
                 logger.warning(
                     "SLOW_REQUEST path=%s duration=%.1fs", request.path, elapsed
                 )
 
-    def _reject(self, request):
+    def _reject(self):
         try:
             html = loader.render_to_string("503.html", {})
             return HttpResponse(
                 html,
                 status=503,
                 content_type="text/html; charset=utf-8",
-                headers={"Retry-After": str(self.retry_after), "Cache-Control": "no-store"},
+                headers={
+                    "Retry-After": str(self.retry_after),
+                    "Cache-Control": "no-store",
+                },
             )
         except Exception:
             return HttpResponse(
@@ -270,23 +247,6 @@ class ConcurrencyGuardMiddleware:
                 content_type="text/plain",
                 headers={"Retry-After": str(self.retry_after)},
             )
-
-
-# ---------------------------------------------------------------------------
-# PATCH H-01/H-02 (lanjutan) — cleanup koneksi DB tidak boleh meledak
-# ---------------------------------------------------------------------------
-# Django memanggil close_old_connections() lewat sinyal request_started /
-# request_finished, DI LUAR rantai middleware. Saat DB mati, ping health-check
-# di dalamnya melempar OperationalError yang tidak bisa ditangkap middleware:
-# di runserver exception itu mematikan proses, di Gunicorn jadi 500 tanpa
-# halaman aman. Karena itu receiver-nya diganti versi yang menelan error DB.
-#
-# Dipasang saat import karena handler sinyal harus siap sebelum request
-# pertama (config bukan installed app, jadi tidak ada AppConfig.ready()).
-
-from django.core.signals import request_finished, request_started  # noqa: E402
-from django.db import close_old_connections as _django_close_old_connections  # noqa: E402
-from django.db import connections as _connections  # noqa: E402
 
 
 def _guarded_close_old_connections(**kwargs):
@@ -302,20 +262,9 @@ def _guarded_close_old_connections(**kwargs):
                 pass
 
 
-if getattr(settings, "DB_CLEANUP_GUARD", True) and not getattr(settings, "TESTING", False):
-    # Ganti receiver bawaan Django (django/db/__init__.py) dengan versi yang
-    # tidak meledak ketika pembersihan koneksi gagal — mis. PostgreSQL menolak
-    # koneksi baru ("too many connections", H-02) atau koneksi sudah mati.
-    #
-    # Blok ini SENGAJA dilewati saat test suite berjalan (settings.TESTING):
-    # django.test.client mematikan receiver bawaan Django dengan REFERENSI
-    # FUNGSI (client.py baris 124-136, 175-177, 206-208) sebelum memancarkan
-    # request_started/request_finished palsu, sehingga koneksi di dalam
-    # transaksi TestCase tidak ditutup. Receiver pengganti kita terdaftar
-    # dengan dispatch_uid, jadi disconnect(referensi) itu tidak menyentuhnya;
-    # akibatnya close_if_unusable_or_obsolete() melihat autocommit=False di
-    # dalam blok atomic dan menutup koneksi -> seluruh test berikutnya gagal
-    # "the connection is closed".
+if getattr(settings, "DB_CLEANUP_GUARD", True) and not getattr(
+    settings, "TESTING", False
+):
     request_started.disconnect(_django_close_old_connections)
     request_finished.disconnect(_django_close_old_connections)
     request_started.connect(
@@ -329,20 +278,10 @@ if getattr(settings, "DB_CLEANUP_GUARD", True) and not getattr(settings, "TESTIN
 
 
 def _dev_close_connections(**kwargs):
-    """Development: tutup koneksi DB di akhir setiap request.
-
-    runserver melayani tiap koneksi di thread baru; dengan CONN_MAX_AGE=60
-    koneksi PostgreSQL menumpuk selama 60 detik dan burst ringan sudah
-    memenuhi batas per role ("too many connections for role tg_user" —
-    sumber H-02). Menutup di akhir request menghilangkan tumpukan itu.
-
-    Dilewati saat test suite berjalan: TestCase membungkus test dalam blok
-    transaksi, dan menutup koneksi di tengahnya membuat seluruh test
-    berikutnya gagal "the connection is closed".
-    """
+    """Development: tutup koneksi DB di akhir setiap request."""
     if getattr(settings, "TESTING", False):
         return
-    if getattr(settings, "DJANGO_ENV", "development") == "production":
+    if not getattr(settings, "DEBUG", False):
         return
     for conn in _connections.all(initialized_only=True):
         try:

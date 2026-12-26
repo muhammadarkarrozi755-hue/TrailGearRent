@@ -67,7 +67,13 @@
               <br><small>{{ s.approved_count }} verifikasi &bull; {{ s.returned_count }} retur</small>
             </td>
             <td class="adm-nowrap">{{ s.last_login|date:"d M Y H:i"|default:"—" }}</td>
-            <td><a class="btn-xs" href="{% url 'accounts:admin_user_manage' s.pk %}">Kelola</a></td>
+            <td>
+              {% if s.is_superuser and not request.user.is_superuser %}
+                <span class="badge role role-admin">Terlindung (Superuser)</span>
+              {% else %}
+                <a class="btn-xs" href="{% url 'accounts:admin_user_manage' s.pk %}">Kelola</a>
+              {% endif %}
+            </td>
           </tr>
           {% empty %}
           <tr><td colspan="7">Belum ada akun staff. Tambahkan lewat tombol di atas.</td></tr>

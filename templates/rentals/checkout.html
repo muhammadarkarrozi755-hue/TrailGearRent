@@ -73,18 +73,15 @@
               <span class="hint">Wajib berupa angka 16 digit sesuai NIK KTP Indonesia. KTP asli fisik wajib dibawa saat pengambilan alat.</span>
             </div>
 
-            <div class="rt-field {% if form.pickup_plan_date.errors %}has-error{% endif %}">
-              <label for="id_pickup_plan_date">Tanggal Ambil <span class="req">*</span></label>
-              <input type="date" id="id_pickup_plan_date" name="pickup_plan_date"
-                     value="{{ form.pickup_plan_date.value|date:'Y-m-d'|default:form.pickup_plan_date.value }}" min="{% now 'Y-m-d' %}" required>
-              {% for error in form.pickup_plan_date.errors %}<span class="err">{{ error }}</span>{% endfor %}
+            <div class="rt-field">
+              <label>Tanggal Ambil (Sesuai Keranjang)</label>
+              <input type="text" value="{{ derived_pickup|date:'d M Y' }}" readonly disabled>
             </div>
 
-            <div class="rt-field {% if form.return_plan_date.errors %}has-error{% endif %}">
-              <label for="id_return_plan_date">Rencana Kembali <span class="req">*</span></label>
-              <input type="date" id="id_return_plan_date" name="return_plan_date"
-                     value="{{ form.return_plan_date.value|date:'Y-m-d'|default:form.return_plan_date.value }}" min="{% now 'Y-m-d' %}" required>
-              {% for error in form.return_plan_date.errors %}<span class="err">{{ error }}</span>{% endfor %}
+            <div class="rt-field">
+              <label>Rencana Kembali (Maks. Pengembalian)</label>
+              <input type="text" value="{{ derived_return|date:'d M Y' }}" readonly disabled>
+              <span class="hint">Jadwal mengikuti durasi di keranjang agar harga &amp; denda akurat. <a href="{% url 'rentals:cart_detail' %}" style="text-decoration:underline;font-weight:700">Ubah di Keranjang</a>.</span>
             </div>
 
             <div class="rt-field full {% if form.payment_method.errors %}has-error{% endif %}">

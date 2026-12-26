@@ -256,7 +256,7 @@ from accounts.roles import ROLE_CUSTOMER, assign_role
 from catalog.models import Product
 from rentals.models import RentalOrder, RentalOrderItem
 
-PW = "TrailGear#2026!"
+PW = os.environ.get("LAB_TEST_PASSWORD", "<LAB_TEST_PASSWORD>")
 for uname in ("m8_attacker", "m8_victim", "m8_disabled"):
     User.objects.filter(username=uname).delete()
 
@@ -355,8 +355,8 @@ print(f"Status m8_victim -> failed_login_attempts={v.failed_login_attempts}, is_
 
 #### 5.3 Skenario A3 — Login ke Akun Nonaktif (`m8_disabled`) & Akun Terkunci (`m8_victim`)
 
-1. Masih di Incognito Browser pada `/login/`, coba login memakai **`m8_disabled`** dengan password benar `TrailGear#2026!`.
-2. Coba login memakai **`m8_victim`** (yang masih terkunci dari A1) dengan password benar `TrailGear#2026!`.
+1. Masih di Incognito Browser pada `/login/`, coba login memakai **`m8_disabled`** dengan password uji lab (`<LAB_TEST_PASSWORD>`).
+2. Coba login memakai **`m8_victim`** (yang masih terkunci dari A1) dengan password uji lab (`<LAB_TEST_PASSWORD>`).
 
 **Keterangan:** Menguji bahwa akun yang dinonaktifkan (`is_active=False`) maupun akun yang terkunci lockout tidak dapat masuk meskipun attacker mengetahui password yang benar.  
 **Hasil yang diharapkan:** Keduanya ditolak tanpa sesi aktif; log mencatat `ACCOUNT_DISABLED` untuk `m8_disabled` dan `LOGIN_FAILED` (keterangan akun terkunci) untuk `m8_victim`.
@@ -373,7 +373,7 @@ print(f"Status m8_victim -> failed_login_attempts={v.failed_login_attempts}, is_
 
 #### 6.1 Skenario B1 & B2 — Customer (`m8_attacker`) Mengakses Langsung URL Kasir & Admin di Browser
 
-1. Di Incognito Browser, login sebagai **`m8_attacker`** (`TrailGear#2026!`, role **Customer**).
+1. Di Incognito Browser, login sebagai **`m8_attacker`** (`<LAB_TEST_PASSWORD>`, role **Customer**).
 2. Ketik langsung di address bar secara berurutan:
    - `http://127.0.0.1:8000/dashboard/cashier/` *(Skenario B1 — Customer -> Kasir)*
    - `http://127.0.0.1:8000/dashboard/orders/` *(Skenario B1)*
@@ -439,7 +439,7 @@ http://127.0.0.1:8000/products/?q=' OR '1'='1' UNION SELECT username,password FR
    http://127.0.0.1:8000/products/?q=<script>alert('xss')</script>
    ```
    Amati bahwa tidak ada pop-up `alert` yang muncul; tag `<script>` tampil sebagai teks biasa yang ter-escape.
-2. **Stored XSS:** Login sebagai `m8_attacker` (`TrailGear#2026!`), buka `http://127.0.0.1:8000/settings/`, ubah **Nama Depan** menjadi `<img src=x onerror=alert(1)>`, lalu klik **Simpan Perubahan** dan muat ulang halaman.
+2. **Stored XSS:** Login sebagai `m8_attacker` (`<LAB_TEST_PASSWORD>`), buka `http://127.0.0.1:8000/settings/`, ubah **Nama Depan** menjadi `<img src=x onerror=alert(1)>`, lalu klik **Simpan Perubahan** dan muat ulang halaman.
 
 **Keterangan:** Memastikan *auto-escaping* Django menetralkan tag HTML/JS berbahaya baik pada respons langsung (*reflected*) maupun data yang disimpan ke database (*stored*).  
 **Hasil yang diharapkan:** Tidak ada dialog JavaScript yang tereksekusi; teks `<img src=x onerror=alert(1)>` di-render sebagai teks literal aman (`&lt;img ...&gt;`), sementara perintah `UPDATE accounts_user` tercatat di log DBMS PostgreSQL.
@@ -544,7 +544,7 @@ from django.test import Client
 
 cache.clear()
 c = Client(HTTP_HOST="127.0.0.1")
-c.post("/login/", {"username": "m8_attacker", "password": "TrailGear#2026!"})
+c.post("/login/", {"username": "m8_attacker", "password": os.environ.get("LAB_TEST_PASSWORD", "<LAB_TEST_PASSWORD>")})
 old_sid = c.cookies["sessionid"].value
 print("Session ID aktif sebelum logout :", old_sid[:12] + "...")
 
@@ -656,7 +656,7 @@ c = Client(HTTP_HOST="127.0.0.1")
 for i in range(3):
     c.post("/login/", {"username": "m8_attacker", "password": f"Guess#{i}"}, REMOTE_ADDR=ip)
 # Tahap 2: Login berhasil
-c.post("/login/", {"username": "m8_attacker", "password": "TrailGear#2026!"}, REMOTE_ADDR=ip)
+c.post("/login/", {"username": "m8_attacker", "password": os.environ.get("LAB_TEST_PASSWORD", "<LAB_TEST_PASSWORD>")}, REMOTE_ADDR=ip)
 # Tahap 3: Privilege abuse ke Kasir & Admin
 c.get("/dashboard/cashier/", REMOTE_ADDR=ip)
 c.get("/dashboard/admin/security/", REMOTE_ADDR=ip)

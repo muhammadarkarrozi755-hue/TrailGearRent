@@ -61,12 +61,18 @@
     }
 
     if (rentStart) {
-      const todayIso = new Date().toISOString().split("T")[0];
+      const formatLocalIsoDate = (date) => {
+        const y = date.getFullYear();
+        const m = String(date.getMonth() + 1).padStart(2, "0");
+        const d = String(date.getDate()).padStart(2, "0");
+        return `${y}-${m}-${d}`;
+      };
+      const todayIso = formatLocalIsoDate(new Date());
       rentStart.min = todayIso;
       if (!rentStart.value) {
         const tomorrow = new Date();
         tomorrow.setDate(tomorrow.getDate() + 1);
-        rentStart.value = tomorrow.toISOString().split("T")[0];
+        rentStart.value = formatLocalIsoDate(tomorrow);
       }
       rentStart.addEventListener("change", updateEstimate);
     }

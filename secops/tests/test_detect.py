@@ -213,14 +213,24 @@ class DuplicateCollapseTests(unittest.TestCase):
 
 class ScoringTests(unittest.TestCase):
     def test_skor_naik_dengan_severity(self):
-        low = run([ev("LOGIN_FAILED", i, status="FAILURE") for i in range(5)])
-        critical = run([ev("MAKER_CHECKER_VIOLATION", i * 30) for i in range(2)])
+        ref_now = BASE + timedelta(minutes=5)
+        low = run([ev("LOGIN_FAILED", i, status="FAILURE") for i in range(5)], now=ref_now)
+        critical = run([ev("MAKER_CHECKER_VIOLATION", i * 30) for i in range(2)], now=ref_now)
         self.assertGreater(critical.score, low.score)
 
     def test_skor_meluruh_seiring_umur(self):
-        fresh = run([ev("MAKER_CHECKER_VIOLATION", 0), ev("MAKER_CHECKER_VIOLATION", 60)])
-        old = run([ev("MAKER_CHECKER_VIOLATION", -3600 * 48),
-                   ev("MAKER_CHECKER_VIOLATION", -3600 * 48 + 60)])
+        ref_now = BASE + timedelta(minutes=5)
+        fresh = run(
+            [ev("MAKER_CHECKER_VIOLATION", 0), ev("MAKER_CHECKER_VIOLATION", 60)],
+            now=ref_now,
+        )
+        old = run(
+            [
+                ev("MAKER_CHECKER_VIOLATION", -3600 * 48),
+                ev("MAKER_CHECKER_VIOLATION", -3600 * 48 + 60),
+            ],
+            now=ref_now,
+        )
         self.assertGreater(fresh.score, old.score)
 
     def test_tidak_ada_temuan_berarti_skor_nol(self):
@@ -245,6 +255,97 @@ class RuleCatalogTests(unittest.TestCase):
         assert rule is not None
         self.assertEqual(rule.category, "pii")
         self.assertIsNone(by_id("TIDAK-ADA"))
+
+
+class ReviewRegressionDetectTests(unittest.TestCase):
+    def test_int02_fires_on_real_log_write_failed_with_ip_none(self):
+        from secops.sources.log_tail import LogParser
+
+        line = (
+            "2026-12-24 11:42:00,000 | ERROR | trailgear.security | "
+            "Gagal menyimpan SecurityEvent event_type=LOGIN_FAILED"
+        )
+        parsed = LogParser(tz_name="Asia/Jakarta").parse(line)
+        assert parsed is not None
+        self.assertIsNone(parsed.network.ip)
+        report = run([parsed], [parsed], now=parsed.ts + timedelta(seconds=10))
+        self.assertIn("INT-02", {d.rule_id for d in report.detections})
+
+    def test_auth01l_and_auth02_work_with_accounts_id_hash(self):
+        distinct_loopback = [
+            build(
+                uid=f"log:lh:{i}",
+                kind="log",
+                ts=BASE + timedelta(seconds=i),
+                event_type="LOGIN_FAILED",
+                status="FAILURE",
+                network=Network(ip="127.0.0.1"),
+                attrs={"id_hash": f"hash_{i}"},
+            )
+            for i in range(5)
+        ]
+        self.assertNotIn(
+            "AUTH-01L",
+            rule_ids(distinct_loopback),
+        )
+
+        distributed = [
+            build(
+                uid=f"log:dist:{i}",
+                kind="log",
+                ts=BASE + timedelta(seconds=i),
+                event_type="LOGIN_FAILED",
+                status="FAILURE",
+                network=Network(ip=f"10.0.0.{i}"),
+                attrs={"id_hash": "same_victim_hash"},
+            )
+            for i in range(3)
+        ]
+        self.assertIn("AUTH-02", rule_ids(distributed))
+
+    def test_pii02_excludes_return_inspection_for_db_events_and_collapses(self):
+        from secops.sources.db_events import DbEventsSource
+
+        src = DbEventsSource()
+        db_envs = []
+        for i in range(4):
+            fake_obj = type(
+                "E",
+                (),
+                {
+                    "pk": 100 + i,
+                    "timestamp": BASE + timedelta(seconds=i * 0.05),
+                    "event_type": "PII_REVEALED",
+                    "status": "SUCCESS",
+                    "ip_address": "10.0.0.5",
+                    "user_agent": "ua",
+                    "description": (
+                        f"order=TG-20261224-000{i} nik=3301********0099 "
+                        "phone=0812****8899 jalur=return_inspection"
+                    ),
+                    "user": type("U", (), {"pk": 7, "username": "kasir1", "groups": type("G", (), {"all": staticmethod(lambda: [])})()})(),
+                },
+            )()
+            db_envs.append(src._to_envelope(fake_obj))
+
+        self.assertNotIn("PII-02", rule_ids(db_envs))
+        dup_envs = [
+            build(
+                uid=f"db:{i}",
+                kind="audit",
+                ts=BASE + timedelta(seconds=i * 0.02),
+                event_type="PII_REVEALED",
+                status="SUCCESS",
+                actor=Actor(user_id=7, role="Cashier"),
+                network=Network(ip="10.0.0.5"),
+                target={"order": "TG-1", "jalur": "order_detail"},
+                attrs={},
+            )
+            for i in range(3)
+        ]
+        kept, collapsed = collapse_duplicates(dup_envs)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(collapsed, 2)
 
 
 if __name__ == "__main__":  # pragma: no cover

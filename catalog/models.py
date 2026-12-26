@@ -164,13 +164,14 @@ class Product(models.Model):
             models.Index(fields=["category", "is_active"], name="idx_product_cat_active"),
             models.Index(fields=["is_featured", "is_active"], name="idx_product_featured"),
         ]
-        # Invarian stok ditegakkan database, bukan hanya services.py. Tanpa
-        # constraint ini, jalur kode baru (shell, admin, manajemen command) bisa
-        # membuat stok negatif atau melebihi total tanpa error.
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(available_stock__gte=0),
                 name="ck_product_stock_nonneg",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(total_stock__gte=0),
+                name="ck_product_total_stock_nonneg",
             ),
             models.CheckConstraint(
                 condition=models.Q(available_stock__lte=models.F("total_stock")),
@@ -180,13 +181,12 @@ class Product(models.Model):
                 condition=models.Q(price_per_day__gte=0),
                 name="ck_product_price_nonneg",
             ),
-            models.CheckConstraint(
-                condition=models.Q(total_stock__gte=0),
-                name="ck_product_total_stock_nonneg",
-            ),
         ]
 
     def clean(self):
+        from django.core.files.uploadedfile import UploadedFile
+        from .validators import validate_product_image, validate_static_image_filename
+
         super().clean()
         if self.available_stock > self.total_stock:
             raise ValidationError(
@@ -196,6 +196,22 @@ class Product(models.Model):
             raise ValidationError(
                 {"price_per_day": "Harga sewa per hari harus lebih besar dari Rp 0."}
             )
+        if self.image_filename:
+            try:
+                self.image_filename = validate_static_image_filename(self.image_filename)
+            except ValidationError as exc:
+                raise ValidationError({"image_filename": exc.messages}) from exc
+        if self.image:
+            raw_file = (
+                self.image
+                if isinstance(self.image, UploadedFile)
+                else getattr(self.image, "_file", None)
+            )
+            if isinstance(raw_file, UploadedFile):
+                try:
+                    validate_product_image(raw_file)
+                except ValidationError as exc:
+                    raise ValidationError({"image": exc.messages}) from exc
 
     def save(self, *args, **kwargs):
         if not self.slug:

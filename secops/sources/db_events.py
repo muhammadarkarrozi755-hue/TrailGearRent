@@ -146,7 +146,7 @@ class DbEventsSource(Source):
     def _to_envelope(self, event) -> Envelope:
         attrs = _attrs_from_description(getattr(event, "description", "") or "")
         target: dict[str, str] = {}
-        for key in ("path", "order", "jenis", "jalur"):
+        for key in ("path", "order", "jenis"):
             if key in attrs:
                 target[key] = attrs.pop(key)
 

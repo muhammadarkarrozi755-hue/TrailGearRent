@@ -55,7 +55,7 @@
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>
                 <span>{{ message }}</span>
               </div>
-              <button type="button" class="msg-close" onclick="this.parentElement.remove()" aria-label="Tutup">&times;</button>
+              <button type="button" class="msg-close" data-dismiss-parent aria-label="Tutup">&times;</button>
             </div>
           {% endfor %}
         {% endif %}
@@ -103,7 +103,7 @@
                       {% if order.can_customer_cancel %}
                       <form method="post" action="{% url 'rentals:customer_cancel_order' order.order_code %}"
                             style="display:inline;margin:0;"
-                            onsubmit="return confirm('Batalkan pesanan {{ order.order_code }}?');">
+                            data-confirm="Batalkan pesanan {{ order.order_code }}?">
                         {% csrf_token %}
                         <input type="hidden" name="next" value="{{ request.get_full_path }}">
                         <button type="submit" class="btn-trx-cancel">Batalkan</button>
@@ -132,55 +132,6 @@
 
   {% include "partials/footer.html" %}
 
-  <script>
-    // Dropdown kategori
-    const kategoriItem = document.getElementById("kategoriItem");
-    kategoriItem.addEventListener("mouseenter", () => { if (window.innerWidth > 991) kategoriItem.classList.add("open"); });
-    kategoriItem.addEventListener("mouseleave", () => { if (window.innerWidth > 991) kategoriItem.classList.remove("open"); });
-    kategoriItem.querySelector(".nav-link").addEventListener("click", e => {
-      if (window.innerWidth <= 991) { e.preventDefault(); kategoriItem.classList.toggle("open"); }
-    });
-
-    // Hamburger
-    const hamburger = document.getElementById("hamburger");
-    const mainNav = document.getElementById("mainNav");
-    hamburger.addEventListener("click", e => { e.stopPropagation(); mainNav.classList.toggle("open"); });
-    document.addEventListener("click", e => { if (!mainNav.contains(e.target)) mainNav.classList.remove("open"); });
-
-
-    // Filter tab riwayat booking (server-rendered)
-    document.querySelectorAll(".dash-tabs button").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".dash-tabs button").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        const want = btn.dataset.filter;
-        document.querySelectorAll("#trxBody tr[data-status]").forEach(row => {
-          row.hidden = want !== "all" && row.dataset.status !== want;
-        });
-      });
-    });
-  </script>
-  <script>
-    // Dropdown akun: hover di desktop, klik di mobile
-    (function () {
-      const item = document.getElementById("accountItem");
-      if (!item) return;
-      const toggle = document.getElementById("accountToggle");
-      const open = () => { item.classList.add("open"); toggle.setAttribute("aria-expanded", "true"); };
-      const close = () => { item.classList.remove("open"); toggle.setAttribute("aria-expanded", "false"); };
-      item.addEventListener("mouseenter", () => { if (window.innerWidth > 991) open(); });
-      item.addEventListener("mouseleave", () => { if (window.innerWidth > 991) close(); });
-      toggle.addEventListener("click", e => {
-        e.preventDefault();
-        e.stopPropagation();
-        // Desktop: CSS :hover sudah membuka; klik hanya untuk mobile/touch.
-        if (window.innerWidth <= 991) {
-          item.classList.contains("open") ? close() : open();
-        }
-      });
-      document.addEventListener("click", e => { if (!item.contains(e.target)) close(); });
-    })();
-  </script>
   {% include "partials/loader.html" %}
 </body>
 </html>

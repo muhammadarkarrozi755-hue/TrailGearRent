@@ -56,8 +56,7 @@ Message       : 2026-11-26 00:41:15.129 +07 [10808] tg_user@TrailGear_auth 127.0
 TimeGenerated : 26/11/2026 00.41.18
 EntryType     : Information
 Message       : 2026-11-26 00:41:18.780 +07 [10808] tg_user@TrailGear_auth 127.0.0.1(64029) LOG:  statement: UPDATE "ac
-                counts_user" SET "password" = 'pbkdf2_sha256$1500000$QT8T3uNxtykxfrLLOctlMN$cimIGs9NdqcWw00RRQlf/SuQ8kc
-                /yxBPBdrcOAK05C8=', "last_login" = '2026-11-25 17:41:10.322674+00:00'::timestamptz, "is_superuser" = fa
+                counts_user" SET "password" = 'pbkdf2_sha256$<REDACTED_HASH>', "last_login" = '2026-11-25 17:41:10.322674+00:00'::timestamptz, "is_superuser" = fa
                 lse, "username" = 'm8_attacker', "first_name" = '<img src=x onerror=alert(1)>', "last_name" = 'Lab', "i
                 s_staff" = false, "is_active" = true, "date_joined" = '2026-11-25 17:39:38.783590+00:00'::timestamptz, 
                 "email" = 'm8_attacker@lab.local', "phone_number" = '081234567890', "address" = 'Jl. Uji XSS', "failed_
