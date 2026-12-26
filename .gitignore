@@ -53,3 +53,20 @@ rencana/
 accounts/honeypot.py
 templates/honeypot/
 *honeypot*
+
+# --- exclusions lokal (dari main sebelum merge, wajib dipertahankan) ---
+# Backup database — berisi PII pelanggan
+*.dump
+*.dump.bak
+*.sql.gz
+backups/
+# Tool/laporan audit ofensif: lokal saja
+sniff_pg.py
+trailgear-verifikasi/
+praktikum_modul*/
+sesi-hermes.txt
+# docs/ — laporan, bukti & screenshot audit: LOKAL SAJA
+docs/
+graphify-out/
+.hermes/
+AGENTS.md
