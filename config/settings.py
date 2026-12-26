@@ -319,12 +319,20 @@ TRUSTED_PROXY_IPS = {
 }
 
 # Kontrol eksposur Django Admin bawaan (/admin/).
-# Di produksi (DEBUG=False) otomatis mati agar tidak terekspos ke scanner publik
-# (seluruh operasional sudah memakai /dashboard/admin/).
+# Di produksi (DEBUG=False) otomatis mati agar tidak terekspos ke scanner publik.
 ENABLE_DJANGO_ADMIN = env_bool("DJANGO_ENABLE_ADMIN", DEBUG)
 DJANGO_ADMIN_URL = (
     os.environ.get("DJANGO_ADMIN_URL", "admin/").strip("/") + "/"
 )
+
+# Prefiks portal staf/admin & API SecOps (sembunyikan dari wordlist scanner).
+# Default dev/test tetap "dashboard/" dan "api/secops/"; di produksi (.env vm-web)
+# diset ke slug acak rahasia agar /dashboard/admin/... & /api/secops/... tidak eksis.
+_raw_staff_prefix = os.environ.get("DJANGO_STAFF_PORTAL_PREFIX", "dashboard/").strip("/")
+STAFF_PORTAL_PREFIX = f"{_raw_staff_prefix}/" if _raw_staff_prefix else "dashboard/"
+
+_raw_secops_api_prefix = os.environ.get("DJANGO_SECOPS_API_PREFIX", "api/secops/").strip("/")
+SECOPS_API_PREFIX = f"{_raw_secops_api_prefix}/" if _raw_secops_api_prefix else "api/secops/"
 
 
 # Cache (dipakai rate limiting).

@@ -1,10 +1,14 @@
 """Routing aplikasi rentals TrailGear."""
 
+from django.conf import settings
 from django.urls import path
 
 from . import views
 
 app_name = "rentals"
+
+_raw_staff = getattr(settings, "STAFF_PORTAL_PREFIX", "dashboard/").strip("/")
+_STAFF = f"{_raw_staff}/" if _raw_staff else "dashboard/"
 
 urlpatterns = [
     # Keranjang
@@ -45,29 +49,29 @@ urlpatterns = [
         name="customer_cancel_order",
     ),
     # Dashboard staff (kasir & admin)
-    path("dashboard/orders/", views.staff_order_list, name="staff_order_list"),
+    path(f"{_STAFF}orders/", views.staff_order_list, name="staff_order_list"),
     path(
-        "dashboard/orders/lookup/",
+        f"{_STAFF}orders/lookup/",
         views.staff_order_lookup,
         name="staff_order_lookup",
     ),
     path(
-        "dashboard/returns/<str:order_code>/",
+        f"{_STAFF}returns/<str:order_code>/",
         views.return_inspection,
         name="return_inspection",
     ),
     path(
-        "dashboard/returns/<str:order_code>/settle-fine/",
+        f"{_STAFF}returns/<str:order_code>/settle-fine/",
         views.settle_fine,
         name="settle_fine",
     ),
     path(
-        "dashboard/orders/<str:order_code>/reject-proof/",
+        f"{_STAFF}orders/<str:order_code>/reject-proof/",
         views.staff_reject_proof,
         name="staff_reject_proof",
     ),
     path(
-        "dashboard/orders/<str:order_code>/<str:action>/",
+        f"{_STAFF}orders/<str:order_code>/<str:action>/",
         views.staff_order_action,
         name="staff_order_action",
     ),

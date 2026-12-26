@@ -76,11 +76,21 @@ def _sha(text: str, length: int = 64) -> str:
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:length]
 
 
+def _should_skip_path(path: str) -> bool:
+    p = path or "/"
+    if p.startswith(SKIP_PREFIXES):
+        return True
+    api_prefix = "/" + getattr(settings, "SECOPS_API_PREFIX", "api/secops/").lstrip("/")
+    return p.startswith(api_prefix)
+
+
 def _is_sensitive_route(path: str) -> bool:
-    norm = (path or "/").rstrip("/") or "/"
-    return norm in ("/login", "/register") or (path or "/").startswith(
-        SENSITIVE_ROUTE_PREFIXES
-    )
+    p = path or "/"
+    norm = p.rstrip("/") or "/"
+    if norm in ("/login", "/register") or p.startswith(SENSITIVE_ROUTE_PREFIXES):
+        return True
+    staff_prefix = "/" + getattr(settings, "STAFF_PORTAL_PREFIX", "dashboard/").lstrip("/")
+    return p.startswith(f"{staff_prefix}admin/users/")
 
 
 def mask_pii(text: str) -> str:
@@ -161,7 +171,7 @@ class RequestTelemetryMiddleware:
         if request.method in SKIP_METHODS:
             return
         path = request.path or "/"
-        if path.startswith(SKIP_PREFIXES):
+        if _should_skip_path(path):
             return
         if request.method == "GET" and self.sample_get < 1.0 and random.random() > self.sample_get:
             return

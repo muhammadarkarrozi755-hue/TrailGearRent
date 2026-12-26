@@ -3927,6 +3927,97 @@ class FriendHardeningPortTests(TestCase):
         self.assertFalse(mw._is_allowed(rf.get("/admin/password_change/")))
 
 
+class StealthStaffPortalPrefixTests(BaseAuthTest):
+    """Regresi Task 1: prefiks rahasia portal staf/SecOps, probe pasif 404, & robots.txt."""
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("accounts.honeypot") is not None,
+        "Modul accounts.honeypot tidak tersedia (di-ignore dari repo).",
+    )
+    def test_robots_txt_does_not_leak_dashboard_prefix(self):
+        resp = self.client.get("/robots.txt")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode("utf-8")
+        self.assertNotIn("/dashboard/", body)
+        self.assertIn("/internal_api_docs.md", body)
+        self.assertIn("/api/v1/internal/orders", body)
+
+    def test_custom_staff_and_secops_prefixes_route_and_hide_legacy_paths(self):
+        import importlib
+        from django.conf import settings as dj_settings
+        from django.urls import clear_url_caches, reverse
+
+        import accounts.urls as accounts_urls
+        import config.urls as config_urls
+        import rentals.urls as rentals_urls
+        import secops.urls as secops_urls
+        from accounts.roles import ROLE_ADMIN, assign_role, ensure_roles
+        from secops import middleware as secops_mw
+
+        ensure_roles()
+        # Pastikan setting baru terdefinisi dan ternormalisasi
+        self.assertTrue(hasattr(dj_settings, "STAFF_PORTAL_PREFIX"))
+        self.assertTrue(hasattr(dj_settings, "SECOPS_API_PREFIX"))
+        self.assertTrue(dj_settings.STAFF_PORTAL_PREFIX.endswith("/"))
+        self.assertTrue(dj_settings.SECOPS_API_PREFIX.endswith("/"))
+
+        admin_user = self.make_user(username="stealth_prefix_admin", email="spa@example.com")
+        assign_role(admin_user, ROLE_ADMIN)
+
+        try:
+            with override_settings(
+                STAFF_PORTAL_PREFIX="ops-9f8e7d/",
+                SECOPS_API_PREFIX="api/sec-9f8e7d/",
+            ):
+                for mod in (accounts_urls, rentals_urls, secops_urls, config_urls):
+                    importlib.reload(mod)
+                clear_url_caches()
+
+                self.assertEqual(reverse("accounts:admin_dashboard"), "/ops-9f8e7d/admin/")
+                self.assertEqual(reverse("accounts:cashier_dashboard"), "/ops-9f8e7d/cashier/")
+                self.assertEqual(reverse("rentals:staff_order_list"), "/ops-9f8e7d/orders/")
+                self.assertEqual(
+                    reverse("secops:console"), "/ops-9f8e7d/admin/security-console/"
+                )
+                self.assertEqual(reverse("secops:api_events"), "/api/sec-9f8e7d/events")
+                # Dashboard pelanggan tetap di /dashboard/
+                self.assertEqual(reverse("accounts:dashboard"), "/dashboard/")
+
+                # Path lama harus 404 (dan TIDAK PERNAH 429/403 meski GET/POST melebihi kuota)
+                for _ in range(11):
+                    self.assertEqual(self.client.get("/dashboard/admin/").status_code, 404)
+                self.assertEqual(self.client.post("/dashboard/admin/", {}).status_code, 404)
+                for legacy_path in (
+                    "/dashboard/admin/users/",
+                    "/dashboard/admin/security-console/",
+                    "/dashboard/cashier/",
+                    "/dashboard/orders/",
+                    "/api/secops/events",
+                ):
+                    self.assertEqual(
+                        self.client.get(legacy_path).status_code,
+                        404,
+                        msg=f"Path lama {legacy_path} harus 404 saat prefiks kustom aktif",
+                    )
+
+                # SecOps console memakai reverse() untuk endpoint API-nya
+                self.client.force_login(admin_user)
+                resp = self.client.get("/ops-9f8e7d/admin/security-console/")
+                self.assertEqual(resp.status_code, 200)
+                self.assertContains(resp, "/api/sec-9f8e7d/events")
+                self.assertNotContains(resp, '"/api/secops/events"')
+
+                # Middleware SecOps mengenali prefiks kustom secara dinamis
+                self.assertTrue(secops_mw._should_skip_path("/api/sec-9f8e7d/events"))
+                self.assertTrue(
+                    secops_mw._is_sensitive_route("/ops-9f8e7d/admin/users/1/manage/")
+                )
+        finally:
+            for mod in (accounts_urls, rentals_urls, secops_urls, config_urls):
+                importlib.reload(mod)
+            clear_url_caches()
+
+
 
 
 

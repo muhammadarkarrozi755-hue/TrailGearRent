@@ -66,6 +66,54 @@ if honeypot_views is not None:
             name="honeypot-internal-export-slash",
         ),
     ]
+    _staff_prefix = getattr(settings, "STAFF_PORTAL_PREFIX", "dashboard/").strip("/") + "/"
+    if _staff_prefix != "dashboard/":
+        urlpatterns += [
+            path(
+                "dashboard/admin/",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-admin-dashboard"},
+            ),
+            path(
+                "dashboard/admin/<path:rest>",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-admin-dashboard"},
+            ),
+            path(
+                "dashboard/cashier/",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-cashier-dashboard"},
+            ),
+            path(
+                "dashboard/cashier/<path:rest>",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-cashier-dashboard"},
+            ),
+            path(
+                "dashboard/orders/",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-staff-orders"},
+            ),
+            path(
+                "dashboard/orders/<path:rest>",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-staff-orders"},
+            ),
+            path(
+                "dashboard/returns/<path:rest>",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-staff-returns"},
+            ),
+        ]
+    _secops_api_prefix = getattr(settings, "SECOPS_API_PREFIX", "api/secops/").strip("/") + "/"
+    if _secops_api_prefix != "api/secops/":
+        urlpatterns += [
+            path(
+                "api/secops/<path:rest>",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-secops-api"},
+            ),
+        ]
 
 # Django Admin bawaan hanya aktif bila ENABLE_DJANGO_ADMIN=True (default: aktif di dev,
 # nonaktif di produksi agar /admin/ mengembalikan 404 polosan).
