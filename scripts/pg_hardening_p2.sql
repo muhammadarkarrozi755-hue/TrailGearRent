@@ -49,6 +49,12 @@ BEGIN
     END IF;
 
     -- 3. Pindahkan kepemilikan seluruh tabel, sequence, dan fungsi trigger di schema public ke postgres (AUD-H13).
+    -- Paksa deferred constraint trigger yang masih pending dieksekusi lebih dulu:
+    -- Django membuat FK DEFERRABLE INITIALLY DEFERRED sehingga insert di transaksi
+    -- yang sama meninggalkan pending trigger events, dan ALTER TABLE ... OWNER TO
+    -- akan ditolak ("because it has pending trigger events").
+    SET CONSTRAINTS ALL IMMEDIATE;
+
     ALTER FUNCTION public.enforce_maker_checker_order() OWNER TO postgres;
 
     FOR rec IN

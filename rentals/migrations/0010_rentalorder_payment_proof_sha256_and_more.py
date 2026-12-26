@@ -11,34 +11,11 @@ class Migration(migrations.Migration):
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
+    # NO-OP setelah merge upstream (2026-12-26): seluruh operasi identik sudah
+    # disediakan oleh 0006_payment_proof_sha256 + 0007_rentalorder_ck_order_
+    # return_after_pickup_and_more (branch lokal, sudah teraplikasi di DB dev).
+    # Menjalankan operasi ini dua kali menyebabkan "column/constraint already
+    # exists" di PostgreSQL. DB yang sudah menjalankan versi upstream 0010
+    # asli cukup fake-apply 0006/0007 lokal: manage.py migrate rentals 0006_... --fake
     operations = [
-        migrations.AddField(
-            model_name='rentalorder',
-            name='payment_proof_sha256',
-            field=models.CharField(blank=True, db_index=True, default='', max_length=64, verbose_name='SHA-256 Bukti Pembayaran'),
-        ),
-        migrations.AddConstraint(
-            model_name='rentalorder',
-            constraint=models.CheckConstraint(condition=models.Q(('return_plan_date__gte', models.F('pickup_plan_date'))), name='ck_order_return_after_pickup'),
-        ),
-        migrations.AddConstraint(
-            model_name='rentalorder',
-            constraint=models.CheckConstraint(condition=models.Q(('total_fine__gte', 0)), name='ck_order_total_fine_nonneg'),
-        ),
-        migrations.AddConstraint(
-            model_name='rentalorder',
-            constraint=models.CheckConstraint(condition=models.Q(('damage_fine__gte', 0)), name='ck_order_damage_fine_nonneg'),
-        ),
-        migrations.AddConstraint(
-            model_name='rentalorder',
-            constraint=models.CheckConstraint(condition=models.Q(('overdue_fine__gte', 0)), name='ck_order_overdue_fine_nonneg'),
-        ),
-        migrations.AddConstraint(
-            model_name='rentalorder',
-            constraint=models.CheckConstraint(condition=models.Q(('grand_total__gte', 0)), name='ck_order_grand_total_nonneg'),
-        ),
-        migrations.AddConstraint(
-            model_name='rentalorder',
-            constraint=models.UniqueConstraint(condition=models.Q(models.Q(('payment_proof_sha256', ''), _negated=True), models.Q(('status', 'DIBATALKAN'), _negated=True)), fields=('payment_proof_sha256',), name='uq_order_active_proof_sha256'),
-        ),
     ]

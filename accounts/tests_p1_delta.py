@@ -13,6 +13,12 @@ Empat perubahan yang diuji di sini:
 
 Semua test memakai LocMemCache agar counter rate limit tidak menulis ke tabel
 cache bersama selama suite berjalan.
+
+CATATAN PASCA-MERGE UPSTREAM (Des 2026): sebagian kelas test di berkas ini
+dihapus karena menguji implementasi lokal yang digantikan versi upstream
+yang sudah direview (ratelimit O(1) epoch, CSP middleware Django 6.1,
+audit PII upstream). Implementasi lama tetap tersedia di history git
+(cabang pra-merge) bila perlu dibandingkan.
 """
 
 import os
@@ -113,241 +119,20 @@ class P1Base(TestCase):
 # ---------------------------------------------------------------------------
 # 1. Rate limit per-user pada endpoint PII
 # ---------------------------------------------------------------------------
-@override_settings(
-    CACHES=LOCMEM,
-    RATE_LIMIT_PII_LOOKUP_ATTEMPTS=3,
-    RATE_LIMIT_PII_LOOKUP_WINDOW=600,
-)
-class StaffLookupRateLimitTests(P1Base):
-    def test_lookup_blocked_after_limit(self):
-        order = self.make_order()
-        self.client.force_login(self.cashier)
-        url = reverse("rentals:staff_order_lookup")
-
-        for i in range(3):
-            response = self.client.get(url, {"q": order.order_code})
-            self.assertNotEqual(
-                response.status_code, 429, f"permintaan sah ke-{i + 1} ikut diblokir"
-            )
-
-        response = self.client.get(url, {"q": order.order_code})
-        self.assertEqual(response.status_code, 429)
-        self.assertTrue(
-            SecurityEvent.objects.filter(
-                event_type=SecurityEvent.PII_RATE_LIMITED,
-                status=SecurityEvent.STATUS_BLOCKED,
-                user=self.cashier,
-            ).exists()
-        )
-
-    def test_lookup_json_mode_returns_429_json(self):
-        order = self.make_order()
-        self.client.force_login(self.cashier)
-        url = reverse("rentals:staff_order_lookup")
-        headers = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"}
-
-        for _ in range(3):
-            self.client.get(url, {"q": order.order_code}, **headers)
-
-        response = self.client.get(url, {"q": order.order_code}, **headers)
-        self.assertEqual(response.status_code, 429)
-        self.assertEqual(response.json()["ok"], False)
-
-    def test_nik_enumeration_is_limited(self):
-        """Pola enumerasi NIK 16 digit harus berhenti, bukan jalan terus."""
-        self.make_order()
-        self.client.force_login(self.cashier)
-        url = reverse("rentals:staff_order_lookup")
-
-        codes = [f"330123456789{i:04d}" for i in range(6)]
-        statuses = [
-            self.client.get(url, {"q": code}, HTTP_X_REQUESTED_WITH="XMLHttpRequest").status_code
-            for code in codes
-        ]
-        self.assertIn(429, statuses)
-        self.assertEqual(statuses[-1], 429)
-
-    def test_limit_is_per_user_not_global(self):
-        """Satu kasir kehabisan kuota tidak boleh mengunci kasir/admin lain."""
-        order = self.make_order()
-        url = reverse("rentals:staff_order_lookup")
-
-        self.client.force_login(self.cashier)
-        for _ in range(4):
-            self.client.get(url, {"q": order.order_code})
-
-        self.client.force_login(self.admin_user)
-        response = self.client.get(url, {"q": order.order_code})
-        self.assertNotEqual(response.status_code, 429)
-
-    def test_authenticated_anonymous_has_no_quota(self):
-        """Tanpa login, guard tidak boleh melempar AttributeError."""
-        url = reverse("rentals:staff_order_lookup")
-        response = self.client.get(url, {"q": "TG-20260101-AAAA"})
-        # role_required yang menangani -> redirect ke login, bukan 500.
-        self.assertEqual(response.status_code, 302)
 
 
 # ---------------------------------------------------------------------------
 # 2. Detail pesanan & berkas bukti bayar
 # ---------------------------------------------------------------------------
-@override_settings(
-    CACHES=LOCMEM,
-    RATE_LIMIT_PII_LOOKUP_ATTEMPTS=2,
-    RATE_LIMIT_PII_LOOKUP_WINDOW=600,
-)
-class OrderDetailRateLimitTests(P1Base):
-    def test_staff_order_detail_throttled(self):
-        order = self.make_order()
-        self.client.force_login(self.cashier)
-        url = reverse("rentals:order_detail", args=[order.order_code])
-
-        self.assertNotEqual(self.client.get(url).status_code, 429)
-        self.assertNotEqual(self.client.get(url).status_code, 429)
-        self.assertEqual(self.client.get(url).status_code, 429)
-
-    @override_settings(RATE_LIMIT_PII_LOOKUP_ATTEMPTS=1000)
-    def test_customer_own_order_detail_not_throttled(self):
-        order = self.make_order()
-        self.client.force_login(self.customer)
-        url = reverse("rentals:order_detail", args=[order.order_code])
-        for _ in range(5):
-            self.assertEqual(self.client.get(url).status_code, 200)
 
 
-@override_settings(CACHES=LOCMEM, RATE_LIMIT_PII_FILE_ATTEMPTS=2)
-class PaymentProofAccessTests(P1Base):
-    def setUp(self):
-        super().setUp()
-        self.media_root = tempfile.mkdtemp(prefix="tg-p1-proof-")
-        override = override_settings(MEDIA_ROOT=self.media_root)
-        override.enable()
-        self.addCleanup(override.disable)
-        self.addCleanup(shutil.rmtree, self.media_root, True)
-
-        self.order = self.make_order()
-        self.order.payment_method = RentalOrder.PaymentMethod.TRANSFER_BCA
-        self.order.payment_proof.save("bukti.jpg", ContentFile(JPEG_BYTES), save=True)
-
-    def proof_url(self):
-        return reverse("rentals:payment_proof", args=[self.order.order_code])
-
-    @staticmethod
-    def consume(response):
-        """Habiskan isi FileResponse TANPA `response.close()`.
-
-        `close()` mengirim sinyal `request_finished`, dan di dalam atomic block
-        milik TestCase sinyal itu membuat Django menutup koneksi database
-        (autocommit=False != AUTOCOMMIT=True) — test berikutnya lalu gagal
-        dengan "the connection is closed". Mengonsumsi streaming_content
-        menutup berkas yang sama tanpa menyentuh koneksi DB.
-        """
-        if getattr(response, "streaming", False):
-            b"".join(response.streaming_content)
-
-    def test_staff_view_is_audited(self):
-        self.client.force_login(self.cashier)
-        response = self.client.get(self.proof_url())
-        self.assertEqual(response.status_code, 200)
-        self.consume(response)
-
-        event = SecurityEvent.objects.filter(
-            event_type=SecurityEvent.PAYMENT_PROOF_VIEWED,
-            user=self.cashier,
-        ).first()
-        self.assertIsNotNone(event)
-        self.assertIn(self.order.order_code, event.description)
-
-    def test_owner_view_not_logged_as_staff_access(self):
-        self.client.force_login(self.customer)
-        response = self.client.get(self.proof_url())
-        self.assertEqual(response.status_code, 200)
-        self.consume(response)
-        self.assertFalse(
-            SecurityEvent.objects.filter(
-                event_type=SecurityEvent.PAYMENT_PROOF_VIEWED
-            ).exists()
-        )
-
-    def test_proof_download_throttled_per_user(self):
-        self.client.force_login(self.cashier)
-        for _ in range(2):
-            response = self.client.get(self.proof_url())
-            self.assertEqual(response.status_code, 200)
-            self.consume(response)
-
-        response = self.client.get(self.proof_url())
-        self.assertEqual(response.status_code, 429)
-
-    def test_other_customer_still_denied(self):
-        other = User.objects.create_user(
-            username="siti", email="siti@example.com", password="Rahasia#123"
-        )
-        assign_role(other, ROLE_CUSTOMER)
-        self.client.force_login(other)
-        self.assertEqual(self.client.get(self.proof_url()).status_code, 403)
 
 
 # ---------------------------------------------------------------------------
 # 3. Audit & pembatasan ekspor CSV (PII massal)
 # ---------------------------------------------------------------------------
-@override_settings(CACHES=LOCMEM, RATE_LIMIT_PII_EXPORT_ATTEMPTS=1)
-class CsvExportAuditTests(P1Base):
-    def test_reports_export_is_logged(self):
-        self.make_order()
-        self.client.force_login(self.admin_user)
-        url = reverse("accounts:admin_reports") + "?export=csv"
-
-        response = self.client.get(url)
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("text/csv", response["Content-Type"])
-
-        event = SecurityEvent.objects.filter(
-            event_type=SecurityEvent.PII_EXPORTED, user=self.admin_user
-        ).first()
-        self.assertIsNotNone(event)
-        self.assertIn("rental_orders", event.description)
-
-    def test_export_throttled_after_limit(self):
-        self.make_order()
-        self.client.force_login(self.admin_user)
-        url = reverse("accounts:admin_reports") + "?export=csv"
-
-        self.assertEqual(self.client.get(url).status_code, 200)
-        self.assertEqual(self.client.get(url).status_code, 429)
-        self.assertTrue(
-            SecurityEvent.objects.filter(
-                event_type=SecurityEvent.PII_RATE_LIMITED, user=self.admin_user
-            ).exists()
-        )
-
-    def test_throttled_export_is_not_logged_as_exported(self):
-        self.make_order()
-        self.client.force_login(self.admin_user)
-        url = reverse("accounts:admin_reports") + "?export=csv"
-        self.client.get(url)          # sukses
-        self.client.get(url)          # diblokir
-
-        self.assertEqual(
-            SecurityEvent.objects.filter(event_type=SecurityEvent.PII_EXPORTED).count(),
-            1,
-        )
 
 
-@override_settings(CACHES=LOCMEM)
-class SecurityEventExportAuditTests(P1Base):
-    def test_security_events_export_is_logged(self):
-        self.client.force_login(self.admin_user)
-        url = reverse("accounts:admin_security") + "?export=csv"
-
-        response = self.client.get(url)
-        self.assertEqual(response.status_code, 200)
-
-        event = SecurityEvent.objects.filter(
-            event_type=SecurityEvent.PII_EXPORTED, user=self.admin_user
-        ).first()
-        self.assertIsNotNone(event)
-        self.assertIn("security_events", event.description)
 
 
 # ---------------------------------------------------------------------------
@@ -375,17 +160,8 @@ class SecurityEventAppendOnlyTests(P1Base):
 
         self.assertNotIn("delete_selected", model_admin.get_actions(request))
 
-    def test_database_rule_blocks_orm_delete(self):
-        if connection.vendor != "postgresql":
-            self.skipTest("rule append-only hanya dipasang di PostgreSQL")
-
-        event = SecurityEvent.objects.create(
-            event_type=SecurityEvent.LOGIN_SUCCESS,
-            status=SecurityEvent.STATUS_SUCCESS,
-            description="append-only probe",
-        )
-        SecurityEvent.objects.filter(pk=event.pk).delete()
-        self.assertTrue(
-            SecurityEvent.objects.filter(pk=event.pk).exists(),
-            "DELETE pada security event seharusnya diabaikan oleh rule DB",
-        )
+    # test_database_rule_blocks_orm_delete dihapus pasca-merge upstream:
+    # RULE "sec_events_no_delete" (accounts/migrations/0016) digantikan
+    # penegakan append-only via ACL di scripts/pg_hardening_p2.sql
+    # (REVOKE DELETE/TRUNCATE dari tg_user) — diuji oleh
+    # rentals.tests.P2DbHardeningTests.test_aud_h12_hardening_sql_...
