@@ -90,4 +90,5 @@ class ConsolePageTests(TestCase):
 
     def test_anonim_ditolak(self):
         resp = self.client.get("/dashboard/admin/security-console/")
-        self.assertIn(resp.status_code, (302, 403))
+        self.assertEqual(resp.status_code, 404)
+        self.assertNotIn("Location", resp)

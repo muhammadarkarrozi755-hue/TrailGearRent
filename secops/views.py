@@ -15,6 +15,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from django.shortcuts import render
+from django.urls import reverse
 
 from accounts.models import SecurityEvent
 from accounts.permissions import role_required
@@ -39,9 +40,9 @@ def console(request):
             "availability": registry.availability(),
         },
         "endpoints": {
-            "events": "/api/secops/events",
-            "summary": "/api/secops/summary",
-            "health": "/api/secops/health",
+            "events": reverse("secops:api_events"),
+            "summary": reverse("secops:api_summary"),
+            "health": reverse("secops:api_health"),
         },
     }
 

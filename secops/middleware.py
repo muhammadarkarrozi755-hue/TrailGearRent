@@ -42,7 +42,7 @@ logger = logging.getLogger("trailgear.secops")
 # sendiri — persis jenis "data palsu" yang membuat console tidak bisa dipercaya.
 # Halaman console-nya sendiri TETAP dicatat, dan jejaknya lewat event audit
 # SECURITY_CONSOLE_VIEWED, bukan lewat telemetri HTTP.
-SKIP_PREFIXES = ("/static/", "/media/", "/favicon.ico", "/api/secops/")
+SKIP_PREFIXES = ("/static/", "/media/", "/favicon.ico")
 SKIP_METHODS = frozenset({"OPTIONS"})
 
 #: Body lebih besar dari ini tidak dibaca isinya (hanya panjangnya dicatat).
@@ -76,11 +76,25 @@ def _sha(text: str, length: int = 64) -> str:
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:length]
 
 
+def _should_skip_path(path: str) -> bool:
+    from config.url_prefixes import get_secops_api_prefix
+
+    p = path or "/"
+    if p.startswith(SKIP_PREFIXES):
+        return True
+    api_prefix = "/" + get_secops_api_prefix()
+    return p.startswith(api_prefix)
+
+
 def _is_sensitive_route(path: str) -> bool:
-    norm = (path or "/").rstrip("/") or "/"
-    return norm in ("/login", "/register") or (path or "/").startswith(
-        SENSITIVE_ROUTE_PREFIXES
-    )
+    from config.url_prefixes import get_staff_portal_prefix
+
+    p = path or "/"
+    norm = p.rstrip("/") or "/"
+    if norm in ("/login", "/register") or p.startswith(SENSITIVE_ROUTE_PREFIXES):
+        return True
+    staff_prefix = "/" + get_staff_portal_prefix()
+    return p.startswith(f"{staff_prefix}admin/users/")
 
 
 def mask_pii(text: str) -> str:
@@ -161,7 +175,7 @@ class RequestTelemetryMiddleware:
         if request.method in SKIP_METHODS:
             return
         path = request.path or "/"
-        if path.startswith(SKIP_PREFIXES):
+        if _should_skip_path(path):
             return
         if request.method == "GET" and self.sample_get < 1.0 and random.random() > self.sample_get:
             return

@@ -1387,10 +1387,10 @@ def _build_user_access_review():
             cur.execute(
                 "SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, "
                 "rolcanlogin, "
-                # rolvaliduntil default 'infinity' tidak bisa dimuat psycopg3
-                # (DataError: timestamp too large) — normalisasi ke NULL.
-                "CASE WHEN rolvaliduntil = 'infinity'::timestamptz "
-                "THEN NULL ELSE rolvaliduntil END "
+                "CASE "
+                "WHEN rolvaliduntil = 'infinity'::timestamptz THEN NULL "
+                "WHEN rolvaliduntil = '-infinity'::timestamptz THEN 'epoch'::timestamptz "
+                "ELSE rolvaliduntil END AS rolvaliduntil "
                 "FROM pg_roles WHERE rolname NOT LIKE 'pg_%' ORDER BY rolname"
             )
             now_ts = timezone.now()

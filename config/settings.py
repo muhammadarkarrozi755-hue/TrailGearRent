@@ -125,9 +125,9 @@ MIDDLEWARE = [
     'config.middleware.SafeErrorMiddleware',
     'config.middleware.ConcurrencyGuardMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
-    'django.middleware.common.CommonMiddleware',
-    'django.middleware.csrf.CsrfViewMiddleware',
+    'config.middleware.StealthCommonMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     # Password expired -> paksa ganti password (adaptasi MySQL PASSWORD EXPIRE)
     'accounts.middleware.PasswordExpiryMiddleware',
@@ -275,6 +275,7 @@ SESSION_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", not DEBUG)
 CSRF_COOKIE_HTTPONLY = True
 CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", not DEBUG)
+CSRF_FAILURE_VIEW = "config.views.safe_csrf_failure"
 CSRF_TRUSTED_ORIGINS = [
     o.strip()
     for o in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",")
@@ -319,11 +320,28 @@ TRUSTED_PROXY_IPS = {
 }
 
 # Kontrol eksposur Django Admin bawaan (/admin/).
-# Di produksi (DEBUG=False) otomatis mati agar tidak terekspos ke scanner publik
-# (seluruh operasional sudah memakai /dashboard/admin/).
+# Di produksi (DEBUG=False) otomatis mati agar tidak terekspos ke scanner publik.
 ENABLE_DJANGO_ADMIN = env_bool("DJANGO_ENABLE_ADMIN", DEBUG)
 DJANGO_ADMIN_URL = (
     os.environ.get("DJANGO_ADMIN_URL", "admin/").strip("/") + "/"
+)
+
+# Prefiks portal staf/admin & API SecOps (sembunyikan dari wordlist scanner).
+# Default dev/test tetap "dashboard/" dan "api/secops/"; di produksi (.env vm-web)
+# diset ke slug acak rahasia agar /dashboard/admin/... & /api/secops/... tidak eksis.
+from config.url_prefixes import (  # noqa: E402
+    DEFAULT_SECOPS_API_PREFIX,
+    DEFAULT_STAFF_PORTAL_PREFIX,
+    normalize_url_prefix,
+)
+
+STAFF_PORTAL_PREFIX = normalize_url_prefix(
+    os.environ.get("DJANGO_STAFF_PORTAL_PREFIX", DEFAULT_STAFF_PORTAL_PREFIX),
+    DEFAULT_STAFF_PORTAL_PREFIX,
+)
+SECOPS_API_PREFIX = normalize_url_prefix(
+    os.environ.get("DJANGO_SECOPS_API_PREFIX", DEFAULT_SECOPS_API_PREFIX),
+    DEFAULT_SECOPS_API_PREFIX,
 )
 
 

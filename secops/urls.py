@@ -13,14 +13,19 @@ from __future__ import annotations
 
 from django.urls import path
 
+from config.url_prefixes import get_secops_api_prefix, get_staff_portal_prefix
+
 from . import api, views
 
 app_name = "secops"
 
+_STAFF = get_staff_portal_prefix()
+_API = get_secops_api_prefix()
+
 urlpatterns = [
-    path("dashboard/admin/security-console/", views.console, name="console"),
-    path("api/secops/events", api.events, name="api_events"),
-    path("api/secops/detections", api.detections, name="api_detections"),
-    path("api/secops/summary", api.summary, name="api_summary"),
-    path("api/secops/health", api.health, name="api_health"),
+    path(f"{_STAFF}admin/security-console/", views.console, name="console"),
+    path(f"{_API}events", api.events, name="api_events"),
+    path(f"{_API}detections", api.detections, name="api_detections"),
+    path(f"{_API}summary", api.summary, name="api_summary"),
+    path(f"{_API}health", api.health, name="api_health"),
 ]

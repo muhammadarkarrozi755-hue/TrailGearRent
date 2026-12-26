@@ -679,7 +679,7 @@ class StaffActionTests(RentalTestBase):
                 "rentals:staff_order_action", args=[order.order_code, "confirm"]
             )
         )
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
         order.refresh_from_db()
         self.assertEqual(order.status, RentalOrder.Status.MENUNGGU_PEMBAYARAN)
 
@@ -1191,10 +1191,10 @@ class ReturnInspectionTests(RentalTestBase):
     def test_customer_cannot_open_or_post_inspection(self):
         order = self.make_in_progress_order(quantity=1)
         self.client.force_login(self.customer)
-        self.assertEqual(self.client.get(self.inspection_url(order)).status_code, 403)
+        self.assertEqual(self.client.get(self.inspection_url(order)).status_code, 404)
         self.assertEqual(
             self.client.post(self.inspection_url(order), self.payload(order)).status_code,
-            403,
+            404,
         )
         order.refresh_from_db()
         self.assertEqual(order.status, RentalOrder.Status.DIAMBIL)
@@ -1203,8 +1203,8 @@ class ReturnInspectionTests(RentalTestBase):
         order = self.make_in_progress_order(quantity=1)
         self.client.logout()
         response = self.client.get(self.inspection_url(order))
-        self.assertEqual(response.status_code, 302)
-        self.assertIn("/login/", response.url)
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn("Location", response)
 
     # ---- pelunasan denda ----------------------------------------------
     def test_settle_fine_marks_lunas_and_logs(self):
@@ -1232,7 +1232,7 @@ class ReturnInspectionTests(RentalTestBase):
         response = self.client.post(
             reverse("rentals:settle_fine", args=[order.order_code])
         )
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
 
 
 # ---------------------------------------------------------------------------
@@ -1512,14 +1512,14 @@ class StaffOrderLookupTests(RentalTestBase):
         res_anon = self.client.post(
             reverse("rentals:staff_order_lookup"), {"q": self.order.order_code}
         )
-        self.assertEqual(res_anon.status_code, 302)
-        self.assertIn("/login/", res_anon.url)
+        self.assertEqual(res_anon.status_code, 404)
+        self.assertNotIn("Location", res_anon)
 
         self.client.force_login(self.customer)
         res_cust = self.client.post(
             reverse("rentals:staff_order_lookup"), {"q": self.order.order_code}
         )
-        self.assertEqual(res_cust.status_code, 403)
+        self.assertEqual(res_cust.status_code, 404)
 
     def test_cashier_dashboard_includes_scan_modal(self):
         self.client.force_login(self.cashier)
@@ -2954,6 +2954,447 @@ class DbConstraintsAndProofSha256Tests(RentalTestBase):
         ):
             self.assertIn(needle, content)
         self.assertNotIn("DJANGO_ENV", content)
+
+
+class OrderStockAggregationAndLockOrderTests(RentalTestBase):
+    """Regresi Task 2: agregasi kuantitas per produk & urutan lock PK deterministik."""
+
+    def _create_multi_line_order(self, items_spec):
+        order = RentalOrder.objects.create(
+            user=self.customer,
+            full_name="Penyewa Agregasi",
+            phone_number="081234567890",
+            id_card_number="3301123456789012",
+            pickup_plan_date=TOMORROW,
+            return_plan_date=TOMORROW + timedelta(days=2),
+            status=RentalOrder.Status.MENUNGGU_PEMBAYARAN,
+            payment_method=RentalOrder.PaymentMethod.TRANSFER_BCA,
+        )
+        for product, qty, days in items_spec:
+            RentalOrderItem.objects.create(
+                order=order,
+                product=product,
+                unit_price=product.price_per_day,
+                quantity=qty,
+                duration_days=days,
+            )
+        order.recalculate_totals()
+        return order
+
+    def test_deduct_stock_rejects_when_aggregate_across_lines_exceeds_stock(self):
+        from django.db import transaction
+
+        # product.available_stock == 3; 2 baris @ qty=2 => total butuh 4 > 3.
+        order = self._create_multi_line_order(
+            [(self.product, 2, 1), (self.product, 2, 2)]
+        )
+        with self.assertRaises(StockError) as ctx:
+            with transaction.atomic():
+                services._deduct_stock(order, actor=self.cashier)
+        self.assertIn("dibutuhkan 4", str(ctx.exception))
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.available_stock, 3)
+        self.assertEqual(InventoryLog.objects.filter(product=self.product).count(), 0)
+
+    def test_deduct_and_restore_stock_aggregate_same_product_single_log(self):
+        from django.db import transaction
+
+        self.product.total_stock = 5
+        self.product.available_stock = 5
+        self.product.save(update_fields=["total_stock", "available_stock"])
+        order = self._create_multi_line_order(
+            [(self.product, 2, 1), (self.product, 2, 2)]
+        )
+
+        with transaction.atomic():
+            services._deduct_stock(order, actor=self.cashier)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.available_stock, 1)
+        rented_logs = list(
+            InventoryLog.objects.filter(
+                product=self.product, action=InventoryLog.Action.RENTED
+            )
+        )
+        self.assertEqual(len(rented_logs), 1)
+        self.assertEqual(rented_logs[0].quantity_change, -4)
+
+        with transaction.atomic():
+            services._restore_stock(order, actor=self.cashier)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.available_stock, 5)
+        returned_logs = list(
+            InventoryLog.objects.filter(
+                product=self.product, action=InventoryLog.Action.RETURNED
+            )
+        )
+        self.assertEqual(len(returned_logs), 1)
+        self.assertEqual(returned_logs[0].quantity_change, 4)
+
+    def test_deduct_and_restore_lock_products_in_pk_order(self):
+        from django.db import connection, transaction
+        from django.test.utils import CaptureQueriesContext
+
+        # Masukkan produk ber-PK besar lebih dulu (product2 lalu product)
+        self.assertGreater(self.product2.pk, self.product.pk)
+        order = self._create_multi_line_order(
+            [(self.product2, 1, 1), (self.product, 1, 1)]
+        )
+
+        with CaptureQueriesContext(connection) as deduct_ctx:
+            with transaction.atomic():
+                services._deduct_stock(order, actor=self.cashier)
+        deduct_locks = [
+            q["sql"]
+            for q in deduct_ctx
+            if "catalog_product" in q["sql"] and "FOR UPDATE" in q["sql"]
+        ]
+        self.assertEqual(len(deduct_locks), 1)
+        self.assertIn('ORDER BY "catalog_product"."id" ASC', deduct_locks[0])
+
+        with CaptureQueriesContext(connection) as restore_ctx:
+            with transaction.atomic():
+                services._restore_stock(order, actor=self.cashier)
+        restore_locks = [
+            q["sql"]
+            for q in restore_ctx
+            if "catalog_product" in q["sql"] and "FOR UPDATE" in q["sql"]
+        ]
+        self.assertEqual(len(restore_locks), 1)
+        self.assertIn('ORDER BY "catalog_product"."id" ASC', restore_locks[0])
+
+
+class CartDoSLimitsTests(RentalTestBase):
+    """Regresi Task 3: batas anti-DoS keranjang di add, update, schedule, dan login merge."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.bulk_product = Product.objects.create(
+            category=cls.category,
+            name="Matras Gulung Massal",
+            slug="matras-gulung-massal",
+            price_per_day=10000,
+            total_stock=50,
+            available_stock=50,
+            is_active=True,
+        )
+
+    def test_add_item_rejects_above_max_item_qty_when_stock_allows(self):
+        from .constants import MAX_CART_ITEM_QTY
+
+        cart = Cart.objects.create(user=self.customer)
+        with self.assertRaises(CartError) as ctx:
+            services.add_item_to_cart(
+                cart,
+                self.bulk_product,
+                start_date=TOMORROW,
+                duration_days=1,
+                quantity=MAX_CART_ITEM_QTY + 1,
+            )
+        self.assertNotIsInstance(ctx.exception, StockError)
+        self.assertEqual(cart.items.count(), 0)
+
+    def test_add_item_same_slot_cumulative_exceeds_max_item_qty_rejected(self):
+        from .constants import MAX_CART_ITEM_QTY
+
+        cart = Cart.objects.create(user=self.customer)
+        item = services.add_item_to_cart(
+            cart,
+            self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=6,
+        )
+        with self.assertRaises(CartError) as ctx:
+            services.add_item_to_cart(
+                cart,
+                self.bulk_product,
+                start_date=TOMORROW,
+                duration_days=1,
+                quantity=MAX_CART_ITEM_QTY - 5,
+            )
+        self.assertNotIsInstance(ctx.exception, StockError)
+        item.refresh_from_db()
+        self.assertEqual(item.quantity, 6)
+
+    def test_update_item_quantity_enforces_max_item_qty_and_total_units(self):
+        from .constants import MAX_CART_ITEM_QTY
+
+        cart = Cart.objects.create(user=self.customer)
+        item = services.add_item_to_cart(
+            cart,
+            self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=2,
+        )
+        with self.assertRaises(CartError) as ctx:
+            services.update_item_quantity(item, MAX_CART_ITEM_QTY + 1)
+        self.assertNotIsInstance(ctx.exception, StockError)
+        item.refresh_from_db()
+        self.assertEqual(item.quantity, 2)
+
+        # Isi keranjang sampai 46 unit (4x10 + 1x5 + item=1), lalu naikkan item -> 6 (total 51 > 50)
+        services.update_item_quantity(item, 1)
+        for day_offset in range(1, 5):
+            services.add_item_to_cart(
+                cart,
+                self.bulk_product,
+                start_date=TOMORROW + timedelta(days=day_offset),
+                duration_days=1,
+                quantity=10,
+            )
+        services.add_item_to_cart(
+            cart,
+            self.bulk_product,
+            start_date=TOMORROW + timedelta(days=5),
+            duration_days=1,
+            quantity=5,
+        )
+        with self.assertRaises(CartError) as ctx2:
+            services.update_item_quantity(item, 6)
+        self.assertNotIsInstance(ctx2.exception, StockError)
+        item.refresh_from_db()
+        self.assertEqual(item.quantity, 1)
+
+        # Naikkan ke 5 (total tepat 50) tetap diizinkan
+        services.update_item_quantity(item, 5)
+        item.refresh_from_db()
+        self.assertEqual(item.quantity, 5)
+
+    def test_add_item_enforces_max_cart_items_and_max_total_units(self):
+        from .constants import MAX_CART_ITEMS, MAX_CART_TOTAL_UNITS
+
+        # Uji batas MAX_CART_ITEMS (20 baris)
+        cart_rows = Cart.objects.create(session_key="limit-rows-sess")
+        for idx in range(MAX_CART_ITEMS):
+            services.add_item_to_cart(
+                cart_rows,
+                self.bulk_product,
+                start_date=TOMORROW + timedelta(days=idx),
+                duration_days=1,
+                quantity=1,
+            )
+        self.assertEqual(cart_rows.items.count(), MAX_CART_ITEMS)
+        with self.assertRaises(CartError) as ctx_rows:
+            services.add_item_to_cart(
+                cart_rows,
+                self.bulk_product,
+                start_date=TOMORROW + timedelta(days=MAX_CART_ITEMS),
+                duration_days=1,
+                quantity=1,
+            )
+        self.assertNotIsInstance(ctx_rows.exception, StockError)
+        self.assertEqual(cart_rows.items.count(), MAX_CART_ITEMS)
+
+        # Uji batas MAX_CART_TOTAL_UNITS (50 unit) baik via baris baru maupun slot eksisting
+        cart_units = Cart.objects.create(session_key="limit-units-sess")
+        for idx in range(4):
+            services.add_item_to_cart(
+                cart_units,
+                self.bulk_product,
+                start_date=TOMORROW + timedelta(days=idx),
+                duration_days=1,
+                quantity=10,
+            )
+        services.add_item_to_cart(
+            cart_units,
+            self.bulk_product,
+            start_date=TOMORROW + timedelta(days=4),
+            duration_days=1,
+            quantity=5,
+        )
+        services.add_item_to_cart(
+            cart_units,
+            self.bulk_product,
+            start_date=TOMORROW + timedelta(days=5),
+            duration_days=1,
+            quantity=5,
+        )
+        self.assertEqual(
+            sum(cart_units.items.values_list("quantity", flat=True)),
+            MAX_CART_TOTAL_UNITS,
+        )
+        with self.assertRaises(CartError) as ctx_new:
+            services.add_item_to_cart(
+                cart_units,
+                self.bulk_product,
+                start_date=TOMORROW + timedelta(days=6),
+                duration_days=1,
+                quantity=1,
+            )
+        self.assertNotIsInstance(ctx_new.exception, StockError)
+        with self.assertRaises(CartError) as ctx_existing:
+            services.add_item_to_cart(
+                cart_units,
+                self.bulk_product,
+                start_date=TOMORROW + timedelta(days=5),
+                duration_days=1,
+                quantity=1,
+            )
+        self.assertNotIsInstance(ctx_existing.exception, StockError)
+        self.assertEqual(
+            sum(cart_units.items.values_list("quantity", flat=True)),
+            MAX_CART_TOTAL_UNITS,
+        )
+
+    def test_update_cart_schedule_rejects_merge_exceeding_max_item_qty(self):
+        cart = Cart.objects.create(user=self.customer)
+        services.add_item_to_cart(
+            cart,
+            self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=6,
+        )
+        services.add_item_to_cart(
+            cart,
+            self.bulk_product,
+            start_date=TOMORROW + timedelta(days=2),
+            duration_days=1,
+            quantity=6,
+        )
+        with self.assertRaises(CartError) as ctx:
+            services.update_cart_schedule(cart, TOMORROW + timedelta(days=5), 2)
+        self.assertNotIsInstance(ctx.exception, StockError)
+        self.assertEqual(cart.items.count(), 2)
+
+    def test_merge_cart_on_login_caps_limits_without_crashing(self):
+        from .constants import MAX_CART_ITEM_QTY, MAX_CART_ITEMS, MAX_CART_TOTAL_UNITS
+
+        # Skenario 1: cap MAX_CART_ITEM_QTY pada slot sama saat masih ada headroom unit
+        user_cart = Cart.objects.create(user=self.customer)
+        CartItem.objects.create(
+            cart=user_cart,
+            product=self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=6,
+        )
+        sess_cart = Cart.objects.create(session_key="merge-item-cap")
+        CartItem.objects.create(
+            cart=sess_cart,
+            product=self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=8,
+        )
+        services._merge_cart(sess_cart, user_cart)
+        self.assertFalse(Cart.objects.filter(pk=sess_cart.pk).exists())
+        self.assertEqual(user_cart.items.get().quantity, MAX_CART_ITEM_QTY)
+
+        # Skenario 2: cap MAX_CART_TOTAL_UNITS (50) saat merge
+        for idx in range(1, 5):
+            CartItem.objects.create(
+                cart=user_cart,
+                product=self.bulk_product,
+                start_date=TOMORROW + timedelta(days=idx),
+                duration_days=1,
+                quantity=9,
+            )
+        # user_cart kini 10 + 36 = 46 unit (5 baris)
+        sess_cart2 = Cart.objects.create(session_key="merge-unit-cap")
+        CartItem.objects.create(
+            cart=sess_cart2,
+            product=self.bulk_product,
+            start_date=TOMORROW + timedelta(days=10),
+            duration_days=1,
+            quantity=8,
+        )
+        CartItem.objects.create(
+            cart=sess_cart2,
+            product=self.bulk_product,
+            start_date=TOMORROW + timedelta(days=11),
+            duration_days=1,
+            quantity=5,
+        )
+        services._merge_cart(sess_cart2, user_cart)
+        self.assertFalse(Cart.objects.filter(pk=sess_cart2.pk).exists())
+        total_units = sum(user_cart.items.values_list("quantity", flat=True))
+        self.assertEqual(total_units, MAX_CART_TOTAL_UNITS)
+        for item in user_cart.items.all():
+            self.assertLessEqual(item.quantity, MAX_CART_ITEM_QTY)
+        self.assertLessEqual(user_cart.items.count(), MAX_CART_ITEMS)
+
+        # Skenario 3: cap MAX_CART_ITEMS (20 baris) saat merge
+        user_cart.items.all().delete()
+        for idx in range(19):
+            CartItem.objects.create(
+                cart=user_cart,
+                product=self.bulk_product,
+                start_date=TOMORROW + timedelta(days=idx),
+                duration_days=1,
+                quantity=1,
+            )
+        sess_cart3 = Cart.objects.create(session_key="merge-row-cap")
+        for idx in range(20, 25):
+            CartItem.objects.create(
+                cart=sess_cart3,
+                product=self.bulk_product,
+                start_date=TOMORROW + timedelta(days=idx),
+                duration_days=1,
+                quantity=1,
+            )
+        services._merge_cart(sess_cart3, user_cart)
+        self.assertFalse(Cart.objects.filter(pk=sess_cart3.pk).exists())
+        self.assertEqual(user_cart.items.count(), MAX_CART_ITEMS)
+        self.assertLessEqual(
+            sum(user_cart.items.values_list("quantity", flat=True)),
+            MAX_CART_TOTAL_UNITS,
+        )
+
+    def test_update_item_quantity_locks_only_cart_item_not_product(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        cart = Cart.objects.create(user=self.customer)
+        item = services.add_item_to_cart(
+            cart,
+            self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=2,
+        )
+        with CaptureQueriesContext(connection) as ctx:
+            services.update_item_quantity(item, 4)
+
+        item_locks = [
+            q["sql"]
+            for q in ctx
+            if "rentals_cart_item" in q["sql"] and "FOR UPDATE" in q["sql"]
+        ]
+        self.assertEqual(len(item_locks), 1)
+        self.assertIn('FOR UPDATE OF "rentals_cart_item"', item_locks[0])
+
+    def test_cart_mutations_raise_cart_error_when_cart_or_item_deleted(self):
+        # Cart terhapus (mis. saat login merge di tab lain) -> CartError, bukan DoesNotExist
+        ghost_cart = Cart.objects.create(session_key="ghost-cart-race")
+        Cart.objects.filter(pk=ghost_cart.pk).delete()
+
+        with self.assertRaises(CartError):
+            services.add_item_to_cart(
+                ghost_cart,
+                self.bulk_product,
+                start_date=TOMORROW,
+                duration_days=1,
+                quantity=1,
+            )
+        with self.assertRaises(CartError):
+            services.update_cart_schedule(ghost_cart, TOMORROW, 2)
+
+        # CartItem terhapus di tab lain -> CartError, bukan CartItem.DoesNotExist
+        live_cart = Cart.objects.create(user=self.customer)
+        ghost_item = services.add_item_to_cart(
+            live_cart,
+            self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=1,
+        )
+        CartItem.objects.filter(pk=ghost_item.pk).delete()
+        with self.assertRaises(CartError):
+            services.update_item_quantity(ghost_item, 2)
+
 
 
 

@@ -66,6 +66,94 @@ if honeypot_views is not None:
             name="honeypot-internal-export-slash",
         ),
     ]
+    from config.url_prefixes import (
+        DEFAULT_SECOPS_API_PREFIX,
+        DEFAULT_STAFF_PORTAL_PREFIX,
+        get_secops_api_prefix,
+        get_staff_portal_prefix,
+    )
+
+    if get_staff_portal_prefix() != DEFAULT_STAFF_PORTAL_PREFIX:
+        urlpatterns += [
+            path(
+                "dashboard/admin",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-admin-dashboard"},
+            ),
+            path(
+                "dashboard/admin/",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-admin-dashboard"},
+            ),
+            path(
+                "dashboard/admin/<path:rest>",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-admin-dashboard"},
+            ),
+            path(
+                "dashboard/cashier",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-cashier-dashboard"},
+            ),
+            path(
+                "dashboard/cashier/",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-cashier-dashboard"},
+            ),
+            path(
+                "dashboard/cashier/<path:rest>",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-cashier-dashboard"},
+            ),
+            path(
+                "dashboard/orders",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-staff-orders"},
+            ),
+            path(
+                "dashboard/orders/",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-staff-orders"},
+            ),
+            path(
+                "dashboard/orders/<path:rest>",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-staff-orders"},
+            ),
+            path(
+                "dashboard/returns",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-staff-returns"},
+            ),
+            path(
+                "dashboard/returns/",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-staff-returns"},
+            ),
+            path(
+                "dashboard/returns/<path:rest>",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-staff-returns"},
+            ),
+        ]
+    if get_secops_api_prefix() != DEFAULT_SECOPS_API_PREFIX:
+        urlpatterns += [
+            path(
+                "api/secops",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-secops-api"},
+            ),
+            path(
+                "api/secops/",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-secops-api"},
+            ),
+            path(
+                "api/secops/<path:rest>",
+                honeypot_views.stealth_404_probe,
+                {"trap_name": "legacy-secops-api"},
+            ),
+        ]
 
 # Django Admin bawaan hanya aktif bila ENABLE_DJANGO_ADMIN=True (default: aktif di dev,
 # nonaktif di produksi agar /admin/ mengembalikan 404 polosan).
