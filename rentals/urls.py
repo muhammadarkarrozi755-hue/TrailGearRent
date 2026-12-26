@@ -1,14 +1,14 @@
 """Routing aplikasi rentals TrailGear."""
 
-from django.conf import settings
 from django.urls import path
+
+from config.url_prefixes import get_staff_portal_prefix
 
 from . import views
 
 app_name = "rentals"
 
-_raw_staff = getattr(settings, "STAFF_PORTAL_PREFIX", "dashboard/").strip("/")
-_STAFF = f"{_raw_staff}/" if _raw_staff else "dashboard/"
+_STAFF = get_staff_portal_prefix()
 
 urlpatterns = [
     # Keranjang

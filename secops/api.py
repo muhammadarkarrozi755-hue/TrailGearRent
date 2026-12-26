@@ -21,6 +21,7 @@ from typing import Any
 from django.conf import settings
 from django.core.cache import cache
 from django.http import Http404, JsonResponse
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET
 
 from accounts.models import SecurityEvent
@@ -99,6 +100,7 @@ def admin_required(view):
 
 
 # -------------------------------------------------------------------- health
+@csrf_exempt
 @admin_required
 @require_GET
 def health(request):
@@ -119,6 +121,7 @@ def health(request):
 
 
 # -------------------------------------------------------------------- events
+@csrf_exempt
 @admin_required
 @require_GET
 def events(request):
@@ -164,6 +167,7 @@ def events(request):
 
 
 # ---------------------------------------------------------------- detections
+@csrf_exempt
 @admin_required
 @require_GET
 def detections(request):
@@ -192,6 +196,7 @@ def detections(request):
 
 
 # ------------------------------------------------------------------- summary
+@csrf_exempt
 @admin_required
 @require_GET
 def summary(request):

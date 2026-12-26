@@ -125,9 +125,9 @@ MIDDLEWARE = [
     'config.middleware.SafeErrorMiddleware',
     'config.middleware.ConcurrencyGuardMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
-    'django.middleware.common.CommonMiddleware',
-    'django.middleware.csrf.CsrfViewMiddleware',
+    'config.middleware.StealthCommonMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     # Password expired -> paksa ganti password (adaptasi MySQL PASSWORD EXPIRE)
     'accounts.middleware.PasswordExpiryMiddleware',
@@ -275,6 +275,7 @@ SESSION_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", not DEBUG)
 CSRF_COOKIE_HTTPONLY = True
 CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", not DEBUG)
+CSRF_FAILURE_VIEW = "config.views.safe_csrf_failure"
 CSRF_TRUSTED_ORIGINS = [
     o.strip()
     for o in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",")
@@ -328,11 +329,20 @@ DJANGO_ADMIN_URL = (
 # Prefiks portal staf/admin & API SecOps (sembunyikan dari wordlist scanner).
 # Default dev/test tetap "dashboard/" dan "api/secops/"; di produksi (.env vm-web)
 # diset ke slug acak rahasia agar /dashboard/admin/... & /api/secops/... tidak eksis.
-_raw_staff_prefix = os.environ.get("DJANGO_STAFF_PORTAL_PREFIX", "dashboard/").strip("/")
-STAFF_PORTAL_PREFIX = f"{_raw_staff_prefix}/" if _raw_staff_prefix else "dashboard/"
+from config.url_prefixes import (  # noqa: E402
+    DEFAULT_SECOPS_API_PREFIX,
+    DEFAULT_STAFF_PORTAL_PREFIX,
+    normalize_url_prefix,
+)
 
-_raw_secops_api_prefix = os.environ.get("DJANGO_SECOPS_API_PREFIX", "api/secops/").strip("/")
-SECOPS_API_PREFIX = f"{_raw_secops_api_prefix}/" if _raw_secops_api_prefix else "api/secops/"
+STAFF_PORTAL_PREFIX = normalize_url_prefix(
+    os.environ.get("DJANGO_STAFF_PORTAL_PREFIX", DEFAULT_STAFF_PORTAL_PREFIX),
+    DEFAULT_STAFF_PORTAL_PREFIX,
+)
+SECOPS_API_PREFIX = normalize_url_prefix(
+    os.environ.get("DJANGO_SECOPS_API_PREFIX", DEFAULT_SECOPS_API_PREFIX),
+    DEFAULT_SECOPS_API_PREFIX,
+)
 
 
 # Cache (dipakai rate limiting).

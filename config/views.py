@@ -75,3 +75,22 @@ def safe_503(request):
         ref=ref,
         headers={"Retry-After": retry_after},
     )
+
+
+def safe_csrf_failure(request, reason=""):
+    """Cegah oracle 403 CSRF pada POST anonim/non-staf ke route staf & SecOps."""
+    from django.views.csrf import csrf_failure as django_csrf_failure
+
+    from accounts.roles import ROLE_ADMIN, ROLE_CASHIER, has_role
+    from config.url_prefixes import is_admin_or_secops_path, is_staff_or_secops_path
+
+    path = getattr(request, "path", "")
+    if is_staff_or_secops_path(path):
+        user = getattr(request, "user", None)
+        if not user or not user.is_authenticated:
+            return safe_404(request)
+        if is_admin_or_secops_path(path) and not has_role(user, ROLE_ADMIN):
+            return safe_404(request)
+        if not has_role(user, ROLE_ADMIN, ROLE_CASHIER):
+            return safe_404(request)
+    return django_csrf_failure(request, reason=reason)

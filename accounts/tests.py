@@ -4115,6 +4115,160 @@ class StealthRoleAccessTests(BaseAuthTest):
         )
         self.assertRedirects(res_cashier, reverse("accounts:cashier_dashboard"))
 
+    def test_slashless_staff_and_legacy_probes_return_404_not_301(self):
+        import importlib
+        from django.urls import clear_url_caches
+
+        import accounts.urls as accounts_urls
+        import config.urls as config_urls
+        import rentals.urls as rentals_urls
+        import secops.urls as secops_urls
+
+        for slashless in (
+            "/dashboard/admin",
+            "/dashboard/cashier",
+            "/dashboard/orders",
+            "/dashboard/admin/security-console",
+        ):
+            resp = self.client.get(slashless)
+            self.assertEqual(resp.status_code, 404, msg=f"GET {slashless} harus 404, bukan 301")
+
+        try:
+            with override_settings(
+                STAFF_PORTAL_PREFIX="ops-9f8e7d/",
+                SECOPS_API_PREFIX="api/sec-9f8e7d/",
+            ):
+                for mod in (accounts_urls, rentals_urls, secops_urls, config_urls):
+                    importlib.reload(mod)
+                clear_url_caches()
+
+                for slashless in (
+                    "/dashboard/admin",
+                    "/dashboard/cashier",
+                    "/ops-9f8e7d/admin",
+                    "/ops-9f8e7d/cashier",
+                    "/ops-9f8e7d/orders",
+                ):
+                    self.assertEqual(
+                        self.client.get(slashless).status_code,
+                        404,
+                        msg=f"GET {slashless} harus 404",
+                    )
+                self.assertEqual(self.client.post("/ops-9f8e7d/admin", {}).status_code, 404)
+        finally:
+            for mod in (accounts_urls, rentals_urls, secops_urls, config_urls):
+                importlib.reload(mod)
+            clear_url_caches()
+
+    def test_csrf_enforced_post_to_staff_and_secops_returns_404_for_anon_and_customer_but_403_for_admin(self):
+        from django.test import Client
+        from django.urls import reverse
+
+        csrf_client = Client(enforce_csrf_checks=True)
+        toggle_url = reverse("accounts:admin_user_toggle", args=[self.customer.pk])
+        lookup_url = reverse("rentals:staff_order_lookup")
+        secops_url = reverse("secops:api_health")
+
+        # Anonim POST tanpa token CSRF -> 404 (bukan 403)
+        for url in (toggle_url, lookup_url, secops_url):
+            self.assertEqual(
+                csrf_client.post(url, {}).status_code,
+                404,
+                msg=f"Anonim POST CSRF-enforced ke {url} harus 404",
+            )
+
+        # Customer POST tanpa token CSRF -> 404 (bukan 403)
+        csrf_client.force_login(self.customer)
+        for url in (toggle_url, lookup_url, secops_url):
+            self.assertEqual(
+                csrf_client.post(url, {}).status_code,
+                404,
+                msg=f"Customer POST CSRF-enforced ke {url} harus 404",
+            )
+
+        # Admin sah POST tanpa token CSRF pada endpoint mutasi tetap 403 (proteksi CSRF aktif)
+        csrf_client.force_login(self.admin)
+        self.assertEqual(csrf_client.post(toggle_url, {}).status_code, 403)
+
+    def test_secops_middleware_normalizes_empty_slash_and_slashless_prefixes(self):
+        from secops import middleware as secops_mw
+
+        with override_settings(SECOPS_API_PREFIX="", STAFF_PORTAL_PREFIX="ops-noslash"):
+            self.assertFalse(secops_mw._should_skip_path("/products/"))
+            self.assertTrue(secops_mw._should_skip_path("/api/secops/events"))
+            self.assertTrue(
+                secops_mw._is_sensitive_route("/ops-noslash/admin/users/1/manage/")
+            )
+
+        with override_settings(SECOPS_API_PREFIX="/", STAFF_PORTAL_PREFIX="   "):
+            self.assertFalse(secops_mw._should_skip_path("/products/"))
+            self.assertTrue(
+                secops_mw._is_sensitive_route("/dashboard/admin/users/1/manage/")
+            )
+
+        with override_settings(SECOPS_API_PREFIX="api/sec-abc"):
+            self.assertFalse(secops_mw._should_skip_path("/api/sec-abc-other/"))
+            self.assertTrue(secops_mw._should_skip_path("/api/sec-abc/events"))
+
+    def test_acc03_rule_detects_customer_probing_custom_staff_prefix(self):
+        from datetime import datetime, timedelta, timezone as dt_tz
+        from secops.engine import run as run_rules
+        from secops.envelope import Actor, build
+
+        now = datetime.now(dt_tz.utc)
+        events = [
+            build(
+                uid=f"db:{i}",
+                kind="audit",
+                ts=now - timedelta(seconds=i * 5),
+                event_type="ACCESS_DENIED",
+                status="BLOCKED",
+                actor=Actor(user_id=self.customer.pk, role="Customer"),
+                target={"path": f"/ops-secret99/admin/users/{i}/"},
+            )
+            for i in range(1, 4)
+        ]
+        # Tanpa override prefix, path kustom tidak cocok /dashboard/admin
+        self.assertNotIn(
+            "ACC-03", {d["rule_id"] for d in run_rules(events, events).to_dict()["detections"]}
+        )
+        with override_settings(STAFF_PORTAL_PREFIX="ops-secret99/"):
+            report = run_rules(events, events)
+        rule_ids = {d["rule_id"] for d in report.to_dict()["detections"]}
+        self.assertIn("ACC-03", rule_ids)
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("accounts.honeypot") is not None,
+        "Modul accounts.honeypot tidak tersedia (di-ignore dari repo).",
+    )
+    def test_stealth_404_probe_quota_isolated_from_robots_txt(self):
+        import importlib
+        from django.urls import clear_url_caches
+
+        import accounts.urls as accounts_urls
+        import config.urls as config_urls
+        import rentals.urls as rentals_urls
+        import secops.urls as secops_urls
+
+        cache.clear()
+        try:
+            with override_settings(
+                STAFF_PORTAL_PREFIX="ops-9f8e7d/",
+                SECOPS_API_PREFIX="api/sec-9f8e7d/",
+            ):
+                for mod in (accounts_urls, rentals_urls, secops_urls, config_urls):
+                    importlib.reload(mod)
+                clear_url_caches()
+
+                for _ in range(12):
+                    self.assertEqual(self.client.get("/dashboard/admin/").status_code, 404)
+                # /robots.txt tidak boleh ikut terkena 429
+                self.assertEqual(self.client.get("/robots.txt").status_code, 200)
+        finally:
+            for mod in (accounts_urls, rentals_urls, secops_urls, config_urls):
+                importlib.reload(mod)
+            clear_url_caches()
+
 
 
 

@@ -139,6 +139,26 @@ def _is_loopback(ip: str | None) -> bool:
     return ip.startswith("127.") or ip in {"::1", "0.0.0.0"}  # nosec B104
 
 
+def _effective_path_prefixes(rule: Rule) -> tuple[str, ...]:
+    prefixes = rule.path_prefixes
+    if rule.id == "ACC-03":
+        try:
+            from django.conf import settings as dj_settings
+
+            if dj_settings.configured:
+                from config.url_prefixes import get_staff_portal_prefix
+
+                staff_prefix = "/" + get_staff_portal_prefix()
+                return tuple(
+                    dict.fromkeys(
+                        (*prefixes, f"{staff_prefix}admin", f"{staff_prefix}cashier")
+                    )
+                )
+        except Exception:  # pragma: no cover - unit test tanpa Django
+            pass
+    return prefixes
+
+
 def _eligible(event: Envelope, rule: Rule) -> bool:
     if rule.event_types and event.event_type not in rule.event_types:
         return False
@@ -146,9 +166,10 @@ def _eligible(event: Envelope, rule: Rule) -> bool:
         return False
     if rule.roles and (event.actor.role or "") not in rule.roles:
         return False
-    if rule.path_prefixes:
+    prefixes = _effective_path_prefixes(rule)
+    if prefixes:
         path = _field(event, "path")
-        if not any(path.startswith(prefix) for prefix in rule.path_prefixes):
+        if not any(path.startswith(prefix) for prefix in prefixes):
             return False
     target = event.target or {}
     for key, value in (rule.exclude_attrs or {}).items():

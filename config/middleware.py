@@ -27,6 +27,7 @@ import uuid
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, SuspiciousOperation
+from django.middleware.common import CommonMiddleware
 from django.core.signals import (
     got_request_exception,
     request_finished,
@@ -296,3 +297,18 @@ if getattr(settings, "DB_DEV_EAGER_CLOSE", True):
         _dev_close_connections,
         dispatch_uid="config.middleware.dev_close_connections",
     )
+
+
+class StealthCommonMiddleware(CommonMiddleware):
+    """Cegah APPEND_SLASH membalas 301/500 pada probe path staf/SecOps tanpa slash."""
+
+    def should_redirect_with_slash(self, request):
+        from config.url_prefixes import (
+            is_legacy_staff_or_secops_path,
+            is_staff_or_secops_path,
+        )
+
+        path = getattr(request, "path_info", "") or getattr(request, "path", "")
+        if is_staff_or_secops_path(path) or is_legacy_staff_or_secops_path(path):
+            return False
+        return super().should_redirect_with_slash(request)
