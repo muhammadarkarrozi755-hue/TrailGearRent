@@ -418,22 +418,41 @@ STOCK_OUT_STATUSES = {RentalOrder.Status.DIKONFIRMASI, RentalOrder.Status.DIAMBI
 STOCK_IN_STATUSES = {RentalOrder.Status.KEMBALI, RentalOrder.Status.DIBATALKAN}
 
 
+def _order_quantities(order: RentalOrder) -> dict[int, int]:
+    """Agregasi total kuantitas per product_id terurut berdasarkan PK menaik."""
+    totals: dict[int, int] = {}
+    for product_id, qty in order.items.values_list("product_id", "quantity"):
+        totals[product_id] = totals.get(product_id, 0) + qty
+    return dict(sorted(totals.items()))
+
+
 def _deduct_stock(order: RentalOrder, actor=None):
-    for item in order.items.select_related("product"):
-        product = Product.objects.select_for_update().get(pk=item.product_id)
-        if product.available_stock < item.quantity:
+    qty_by_pid = _order_quantities(order)
+    if not qty_by_pid:
+        return
+    locked_products = {
+        p.pk: p
+        for p in Product.objects.select_for_update()
+        .filter(pk__in=qty_by_pid)
+        .order_by("pk")
+    }
+    for product_id, qty in qty_by_pid.items():
+        product = locked_products[product_id]
+        if product.available_stock < qty:
             raise StockError(
                 f"Stok {product.name} tidak cukup "
-                f"(tersedia {product.available_stock}, dibutuhkan {item.quantity})."
+                f"(tersedia {product.available_stock}, dibutuhkan {qty})."
             )
+    for product_id, qty in qty_by_pid.items():
+        product = locked_products[product_id]
         before = product.available_stock
-        product.available_stock = before - item.quantity
+        product.available_stock = before - qty
         product.save(update_fields=["available_stock", "updated_at"])
         InventoryLog.objects.create(
             product=product,
             changed_by=actor if getattr(actor, "is_authenticated", False) else None,
             action=InventoryLog.Action.RENTED,
-            quantity_change=-item.quantity,
+            quantity_change=-qty,
             stock_before=before,
             stock_after=product.available_stock,
             notes=f"Order {order.order_code}",
@@ -462,10 +481,19 @@ def _schedule_proof_cleanup(order: RentalOrder) -> list[str]:
 
 
 def _restore_stock(order: RentalOrder, actor=None):
-    for item in order.items.select_related("product"):
-        product = Product.objects.select_for_update().get(pk=item.product_id)
+    qty_by_pid = _order_quantities(order)
+    if not qty_by_pid:
+        return
+    locked_products = {
+        p.pk: p
+        for p in Product.objects.select_for_update()
+        .filter(pk__in=qty_by_pid)
+        .order_by("pk")
+    }
+    for product_id, qty in qty_by_pid.items():
+        product = locked_products[product_id]
         before = product.available_stock
-        after = min(before + item.quantity, max(product.total_stock, before))
+        after = min(before + qty, max(product.total_stock, before))
         product.available_stock = after
         product.save(update_fields=["available_stock", "updated_at"])
         InventoryLog.objects.create(

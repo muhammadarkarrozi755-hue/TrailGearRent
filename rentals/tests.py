@@ -2942,5 +2942,113 @@ class DbConstraintsAndProofSha256Tests(RentalTestBase):
         self.assertNotIn("DJANGO_ENV", content)
 
 
+class OrderStockAggregationAndLockOrderTests(RentalTestBase):
+    """Regresi Task 2: agregasi kuantitas per produk & urutan lock PK deterministik."""
+
+    def _create_multi_line_order(self, items_spec):
+        order = RentalOrder.objects.create(
+            user=self.customer,
+            full_name="Penyewa Agregasi",
+            phone_number="081234567890",
+            id_card_number="3301123456789012",
+            pickup_plan_date=TOMORROW,
+            return_plan_date=TOMORROW + timedelta(days=2),
+            status=RentalOrder.Status.MENUNGGU_PEMBAYARAN,
+            payment_method=RentalOrder.PaymentMethod.TRANSFER_BCA,
+        )
+        for product, qty, days in items_spec:
+            RentalOrderItem.objects.create(
+                order=order,
+                product=product,
+                unit_price=product.price_per_day,
+                quantity=qty,
+                duration_days=days,
+            )
+        order.recalculate_totals()
+        return order
+
+    def test_deduct_stock_rejects_when_aggregate_across_lines_exceeds_stock(self):
+        from django.db import transaction
+
+        # product.available_stock == 3; 2 baris @ qty=2 => total butuh 4 > 3.
+        order = self._create_multi_line_order(
+            [(self.product, 2, 1), (self.product, 2, 2)]
+        )
+        with self.assertRaises(StockError) as ctx:
+            with transaction.atomic():
+                services._deduct_stock(order, actor=self.cashier)
+        self.assertIn("dibutuhkan 4", str(ctx.exception))
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.available_stock, 3)
+        self.assertEqual(InventoryLog.objects.filter(product=self.product).count(), 0)
+
+    def test_deduct_and_restore_stock_aggregate_same_product_single_log(self):
+        from django.db import transaction
+
+        self.product.total_stock = 5
+        self.product.available_stock = 5
+        self.product.save(update_fields=["total_stock", "available_stock"])
+        order = self._create_multi_line_order(
+            [(self.product, 2, 1), (self.product, 2, 2)]
+        )
+
+        with transaction.atomic():
+            services._deduct_stock(order, actor=self.cashier)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.available_stock, 1)
+        rented_logs = list(
+            InventoryLog.objects.filter(
+                product=self.product, action=InventoryLog.Action.RENTED
+            )
+        )
+        self.assertEqual(len(rented_logs), 1)
+        self.assertEqual(rented_logs[0].quantity_change, -4)
+
+        with transaction.atomic():
+            services._restore_stock(order, actor=self.cashier)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.available_stock, 5)
+        returned_logs = list(
+            InventoryLog.objects.filter(
+                product=self.product, action=InventoryLog.Action.RETURNED
+            )
+        )
+        self.assertEqual(len(returned_logs), 1)
+        self.assertEqual(returned_logs[0].quantity_change, 4)
+
+    def test_deduct_and_restore_lock_products_in_pk_order(self):
+        from django.db import connection, transaction
+        from django.test.utils import CaptureQueriesContext
+
+        # Masukkan produk ber-PK besar lebih dulu (product2 lalu product)
+        self.assertGreater(self.product2.pk, self.product.pk)
+        order = self._create_multi_line_order(
+            [(self.product2, 1, 1), (self.product, 1, 1)]
+        )
+
+        with CaptureQueriesContext(connection) as deduct_ctx:
+            with transaction.atomic():
+                services._deduct_stock(order, actor=self.cashier)
+        deduct_locks = [
+            q["sql"]
+            for q in deduct_ctx
+            if "catalog_product" in q["sql"] and "FOR UPDATE" in q["sql"]
+        ]
+        self.assertEqual(len(deduct_locks), 1)
+        self.assertIn('ORDER BY "catalog_product"."id" ASC', deduct_locks[0])
+
+        with CaptureQueriesContext(connection) as restore_ctx:
+            with transaction.atomic():
+                services._restore_stock(order, actor=self.cashier)
+        restore_locks = [
+            q["sql"]
+            for q in restore_ctx
+            if "catalog_product" in q["sql"] and "FOR UPDATE" in q["sql"]
+        ]
+        self.assertEqual(len(restore_locks), 1)
+        self.assertIn('ORDER BY "catalog_product"."id" ASC', restore_locks[0])
+
+
+
 
 
