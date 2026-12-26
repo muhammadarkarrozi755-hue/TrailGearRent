@@ -14,11 +14,17 @@ Tidak ada dependency eksternal: murni Django ORM + transaksi database.
 from datetime import date, timedelta
 
 from django.db import transaction
+from django.db.models import Sum
 from django.utils import timezone
 
 from catalog.models import InventoryLog, Product
 
-from .constants import LATE_FEE_PER_DAY
+from .constants import (
+    LATE_FEE_PER_DAY,
+    MAX_CART_ITEM_QTY,
+    MAX_CART_ITEMS,
+    MAX_CART_TOTAL_UNITS,
+)
 from .models import Cart, CartItem, RentalOrder, RentalOrderItem
 
 MIN_DURATION = 1
@@ -76,22 +82,56 @@ def _merge_cart(source: Cart, target: Cart):
         tgt = locked_map.get(target.pk)
         if src is None or tgt is None:
             return
+        current_rows = tgt.items.count()
+        current_units = (
+            tgt.items.aggregate(total_units=Sum("quantity"))["total_units"] or 0
+        )
         for item in src.items.select_related("product").order_by("pk"):
-            existing = tgt.items.filter(
-                product=item.product,
-                start_date=item.start_date,
-                duration_days=item.duration_days,
-            ).first()
-            if existing:
-                existing.quantity = min(
-                    existing.quantity + item.quantity,
-                    max(existing.product.available_stock, 1),
+            existing = (
+                tgt.items.select_related("product")
+                .filter(
+                    product=item.product,
+                    start_date=item.start_date,
+                    duration_days=item.duration_days,
                 )
-                existing.save(update_fields=["quantity", "updated_at"])
+                .first()
+            )
+            if existing:
+                max_item_cap = min(
+                    max(existing.product.available_stock, 1), MAX_CART_ITEM_QTY
+                )
+                allowed_add = max(
+                    0,
+                    min(
+                        max_item_cap - existing.quantity,
+                        MAX_CART_TOTAL_UNITS - current_units,
+                    ),
+                )
+                add_qty = min(item.quantity, allowed_add)
+                if add_qty > 0:
+                    existing.quantity += add_qty
+                    existing.save(update_fields=["quantity", "updated_at"])
+                    current_units += add_qty
                 item.delete()
             else:
+                remaining_units = MAX_CART_TOTAL_UNITS - current_units
+                if current_rows >= MAX_CART_ITEMS or remaining_units <= 0:
+                    item.delete()
+                    continue
+                capped_qty = min(
+                    item.quantity,
+                    max(item.product.available_stock, 1),
+                    MAX_CART_ITEM_QTY,
+                    remaining_units,
+                )
+                if capped_qty < 1:
+                    item.delete()
+                    continue
                 item.cart = tgt
-                item.save(update_fields=["cart", "updated_at"])
+                item.quantity = capped_qty
+                item.save(update_fields=["cart", "quantity", "updated_at"])
+                current_rows += 1
+                current_units += capped_qty
         src.delete()
 
 
@@ -155,6 +195,22 @@ def _validate_start_date(start_date) -> None:
         )
 
 
+def _enforce_cart_limits(
+    cart: Cart, *, adding_new_row: bool, added_units: int
+) -> None:
+    """Validasi batas jumlah baris dan total unit pada keranjang yang sudah dikunci."""
+    agg = cart.items.aggregate(total_units=Sum("quantity"))
+    current_units = agg["total_units"] or 0
+    if adding_new_row and cart.items.count() >= MAX_CART_ITEMS:
+        raise CartError(
+            f"Keranjang maksimal menampung {MAX_CART_ITEMS} item berbeda."
+        )
+    if current_units + added_units > MAX_CART_TOTAL_UNITS:
+        raise CartError(
+            f"Total peralatan di keranjang maksimal {MAX_CART_TOTAL_UNITS} unit."
+        )
+
+
 def add_item_to_cart(cart: Cart, product: Product, *, start_date, duration_days, quantity) -> CartItem:
     """Tambah item ke keranjang; gabungkan bila slot (produk+tgl+durasi) sama."""
     if not product.is_active:
@@ -181,24 +237,46 @@ def add_item_to_cart(cart: Cart, product: Product, *, start_date, duration_days,
         raise StockError(
             f"Jumlah melebihi stok tersedia ({product.available_stock} unit)."
         )
+    if quantity > MAX_CART_ITEM_QTY:
+        raise CartError(
+            f"Maksimal {MAX_CART_ITEM_QTY} unit per item di keranjang."
+        )
 
     with transaction.atomic():
-        item, created = CartItem.objects.select_for_update().get_or_create(
-            cart=cart,
-            product=product,
-            start_date=start_date,
-            duration_days=duration_days,
-            defaults={"quantity": quantity},
+        Cart.objects.select_for_update().get(pk=cart.pk)
+        item = (
+            CartItem.objects.select_for_update()
+            .filter(
+                cart=cart,
+                product=product,
+                start_date=start_date,
+                duration_days=duration_days,
+            )
+            .first()
         )
-        if not created:
+        if item is not None:
             new_quantity = item.quantity + quantity
             if new_quantity > product.available_stock:
                 raise StockError(
                     "Total di keranjang melebihi stok tersedia "
                     f"({product.available_stock} unit). Hapus item lain dulu."
                 )
+            if new_quantity > MAX_CART_ITEM_QTY:
+                raise CartError(
+                    f"Maksimal {MAX_CART_ITEM_QTY} unit per item di keranjang."
+                )
+            _enforce_cart_limits(cart, adding_new_row=False, added_units=quantity)
             item.quantity = new_quantity
             item.save(update_fields=["quantity", "updated_at"])
+        else:
+            _enforce_cart_limits(cart, adding_new_row=True, added_units=quantity)
+            item = CartItem.objects.create(
+                cart=cart,
+                product=product,
+                start_date=start_date,
+                duration_days=duration_days,
+                quantity=quantity,
+            )
         cart.save(update_fields=["updated_at"])
     return item
 
@@ -210,14 +288,32 @@ def update_item_quantity(item: CartItem, quantity: int) -> CartItem:
         raise CartError("Jumlah harus berupa angka.")
     if quantity < 1:
         raise CartError("Jumlah unit minimal 1.")
-    if quantity > item.product.available_stock:
-        raise StockError(
-            f"Jumlah melebihi stok tersedia ({item.product.available_stock} unit)."
+
+    with transaction.atomic():
+        Cart.objects.select_for_update().get(pk=item.cart_id)
+        locked_item = (
+            CartItem.objects.select_for_update()
+            .select_related("product", "cart")
+            .get(pk=item.pk)
         )
-    item.quantity = quantity
-    item.save(update_fields=["quantity", "updated_at"])
-    item.cart.save(update_fields=["updated_at"])
-    return item
+        if quantity > locked_item.product.available_stock:
+            raise StockError(
+                f"Jumlah melebihi stok tersedia ({locked_item.product.available_stock} unit)."
+            )
+        if quantity > MAX_CART_ITEM_QTY:
+            raise CartError(
+                f"Maksimal {MAX_CART_ITEM_QTY} unit per item di keranjang."
+            )
+        delta = quantity - locked_item.quantity
+        if delta > 0:
+            _enforce_cart_limits(
+                locked_item.cart, adding_new_row=False, added_units=delta
+            )
+        locked_item.quantity = quantity
+        locked_item.save(update_fields=["quantity", "updated_at"])
+        locked_item.cart.save(update_fields=["updated_at"])
+    item.quantity = locked_item.quantity
+    return locked_item
 
 
 def update_cart_schedule(cart: Cart, start_date, duration_days) -> Cart:
@@ -238,7 +334,8 @@ def update_cart_schedule(cart: Cart, start_date, duration_days) -> Cart:
         raise CartError(f"Durasi sewa maksimal {MAX_DURATION} hari.")
 
     with transaction.atomic():
-        items = list(cart.items.select_related("product"))
+        Cart.objects.select_for_update().get(pk=cart.pk)
+        items = list(cart.items.select_related("product").order_by("pk"))
         if not items:
             raise CartError("Keranjang masih kosong.")
 
@@ -251,6 +348,12 @@ def update_cart_schedule(cart: Cart, start_date, duration_days) -> Cart:
                     f"Stok {item.product.name} hanya "
                     f"{item.product.available_stock} unit, sedangkan di keranjang "
                     f"{totals[item.product_id]} unit."
+                )
+        for item in items:
+            if totals[item.product_id] > MAX_CART_ITEM_QTY:
+                raise CartError(
+                    f"Jumlah gabungan {item.product.name} ({totals[item.product_id]} unit) "
+                    f"melebihi batas maksimal {MAX_CART_ITEM_QTY} unit per item."
                 )
 
         merged = {}

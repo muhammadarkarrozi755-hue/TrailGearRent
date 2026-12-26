@@ -3049,6 +3049,287 @@ class OrderStockAggregationAndLockOrderTests(RentalTestBase):
         self.assertIn('ORDER BY "catalog_product"."id" ASC', restore_locks[0])
 
 
+class CartDoSLimitsTests(RentalTestBase):
+    """Regresi Task 3: batas anti-DoS keranjang di add, update, schedule, dan login merge."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.bulk_product = Product.objects.create(
+            category=cls.category,
+            name="Matras Gulung Massal",
+            slug="matras-gulung-massal",
+            price_per_day=10000,
+            total_stock=50,
+            available_stock=50,
+            is_active=True,
+        )
+
+    def test_add_item_rejects_above_max_item_qty_when_stock_allows(self):
+        from .constants import MAX_CART_ITEM_QTY
+
+        cart = Cart.objects.create(user=self.customer)
+        with self.assertRaises(CartError) as ctx:
+            services.add_item_to_cart(
+                cart,
+                self.bulk_product,
+                start_date=TOMORROW,
+                duration_days=1,
+                quantity=MAX_CART_ITEM_QTY + 1,
+            )
+        self.assertNotIsInstance(ctx.exception, StockError)
+        self.assertEqual(cart.items.count(), 0)
+
+    def test_add_item_same_slot_cumulative_exceeds_max_item_qty_rejected(self):
+        from .constants import MAX_CART_ITEM_QTY
+
+        cart = Cart.objects.create(user=self.customer)
+        item = services.add_item_to_cart(
+            cart,
+            self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=6,
+        )
+        with self.assertRaises(CartError) as ctx:
+            services.add_item_to_cart(
+                cart,
+                self.bulk_product,
+                start_date=TOMORROW,
+                duration_days=1,
+                quantity=MAX_CART_ITEM_QTY - 5,
+            )
+        self.assertNotIsInstance(ctx.exception, StockError)
+        item.refresh_from_db()
+        self.assertEqual(item.quantity, 6)
+
+    def test_update_item_quantity_enforces_max_item_qty_and_total_units(self):
+        from .constants import MAX_CART_ITEM_QTY
+
+        cart = Cart.objects.create(user=self.customer)
+        item = services.add_item_to_cart(
+            cart,
+            self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=2,
+        )
+        with self.assertRaises(CartError) as ctx:
+            services.update_item_quantity(item, MAX_CART_ITEM_QTY + 1)
+        self.assertNotIsInstance(ctx.exception, StockError)
+        item.refresh_from_db()
+        self.assertEqual(item.quantity, 2)
+
+        # Isi keranjang sampai 46 unit (4x10 + 1x5 + item=1), lalu naikkan item -> 6 (total 51 > 50)
+        services.update_item_quantity(item, 1)
+        for day_offset in range(1, 5):
+            services.add_item_to_cart(
+                cart,
+                self.bulk_product,
+                start_date=TOMORROW + timedelta(days=day_offset),
+                duration_days=1,
+                quantity=10,
+            )
+        services.add_item_to_cart(
+            cart,
+            self.bulk_product,
+            start_date=TOMORROW + timedelta(days=5),
+            duration_days=1,
+            quantity=5,
+        )
+        with self.assertRaises(CartError) as ctx2:
+            services.update_item_quantity(item, 6)
+        self.assertNotIsInstance(ctx2.exception, StockError)
+        item.refresh_from_db()
+        self.assertEqual(item.quantity, 1)
+
+        # Naikkan ke 5 (total tepat 50) tetap diizinkan
+        services.update_item_quantity(item, 5)
+        item.refresh_from_db()
+        self.assertEqual(item.quantity, 5)
+
+    def test_add_item_enforces_max_cart_items_and_max_total_units(self):
+        from .constants import MAX_CART_ITEMS, MAX_CART_TOTAL_UNITS
+
+        # Uji batas MAX_CART_ITEMS (20 baris)
+        cart_rows = Cart.objects.create(session_key="limit-rows-sess")
+        for idx in range(MAX_CART_ITEMS):
+            services.add_item_to_cart(
+                cart_rows,
+                self.bulk_product,
+                start_date=TOMORROW + timedelta(days=idx),
+                duration_days=1,
+                quantity=1,
+            )
+        self.assertEqual(cart_rows.items.count(), MAX_CART_ITEMS)
+        with self.assertRaises(CartError) as ctx_rows:
+            services.add_item_to_cart(
+                cart_rows,
+                self.bulk_product,
+                start_date=TOMORROW + timedelta(days=MAX_CART_ITEMS),
+                duration_days=1,
+                quantity=1,
+            )
+        self.assertNotIsInstance(ctx_rows.exception, StockError)
+        self.assertEqual(cart_rows.items.count(), MAX_CART_ITEMS)
+
+        # Uji batas MAX_CART_TOTAL_UNITS (50 unit) baik via baris baru maupun slot eksisting
+        cart_units = Cart.objects.create(session_key="limit-units-sess")
+        for idx in range(4):
+            services.add_item_to_cart(
+                cart_units,
+                self.bulk_product,
+                start_date=TOMORROW + timedelta(days=idx),
+                duration_days=1,
+                quantity=10,
+            )
+        services.add_item_to_cart(
+            cart_units,
+            self.bulk_product,
+            start_date=TOMORROW + timedelta(days=4),
+            duration_days=1,
+            quantity=5,
+        )
+        services.add_item_to_cart(
+            cart_units,
+            self.bulk_product,
+            start_date=TOMORROW + timedelta(days=5),
+            duration_days=1,
+            quantity=5,
+        )
+        self.assertEqual(
+            sum(cart_units.items.values_list("quantity", flat=True)),
+            MAX_CART_TOTAL_UNITS,
+        )
+        with self.assertRaises(CartError) as ctx_new:
+            services.add_item_to_cart(
+                cart_units,
+                self.bulk_product,
+                start_date=TOMORROW + timedelta(days=6),
+                duration_days=1,
+                quantity=1,
+            )
+        self.assertNotIsInstance(ctx_new.exception, StockError)
+        with self.assertRaises(CartError) as ctx_existing:
+            services.add_item_to_cart(
+                cart_units,
+                self.bulk_product,
+                start_date=TOMORROW + timedelta(days=5),
+                duration_days=1,
+                quantity=1,
+            )
+        self.assertNotIsInstance(ctx_existing.exception, StockError)
+        self.assertEqual(
+            sum(cart_units.items.values_list("quantity", flat=True)),
+            MAX_CART_TOTAL_UNITS,
+        )
+
+    def test_update_cart_schedule_rejects_merge_exceeding_max_item_qty(self):
+        cart = Cart.objects.create(user=self.customer)
+        services.add_item_to_cart(
+            cart,
+            self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=6,
+        )
+        services.add_item_to_cart(
+            cart,
+            self.bulk_product,
+            start_date=TOMORROW + timedelta(days=2),
+            duration_days=1,
+            quantity=6,
+        )
+        with self.assertRaises(CartError) as ctx:
+            services.update_cart_schedule(cart, TOMORROW + timedelta(days=5), 2)
+        self.assertNotIsInstance(ctx.exception, StockError)
+        self.assertEqual(cart.items.count(), 2)
+
+    def test_merge_cart_on_login_caps_limits_without_crashing(self):
+        from .constants import MAX_CART_ITEM_QTY, MAX_CART_ITEMS, MAX_CART_TOTAL_UNITS
+
+        # Skenario 1: cap MAX_CART_ITEM_QTY pada slot sama saat masih ada headroom unit
+        user_cart = Cart.objects.create(user=self.customer)
+        CartItem.objects.create(
+            cart=user_cart,
+            product=self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=6,
+        )
+        sess_cart = Cart.objects.create(session_key="merge-item-cap")
+        CartItem.objects.create(
+            cart=sess_cart,
+            product=self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=8,
+        )
+        services._merge_cart(sess_cart, user_cart)
+        self.assertFalse(Cart.objects.filter(pk=sess_cart.pk).exists())
+        self.assertEqual(user_cart.items.get().quantity, MAX_CART_ITEM_QTY)
+
+        # Skenario 2: cap MAX_CART_TOTAL_UNITS (50) saat merge
+        for idx in range(1, 5):
+            CartItem.objects.create(
+                cart=user_cart,
+                product=self.bulk_product,
+                start_date=TOMORROW + timedelta(days=idx),
+                duration_days=1,
+                quantity=9,
+            )
+        # user_cart kini 10 + 36 = 46 unit (5 baris)
+        sess_cart2 = Cart.objects.create(session_key="merge-unit-cap")
+        CartItem.objects.create(
+            cart=sess_cart2,
+            product=self.bulk_product,
+            start_date=TOMORROW + timedelta(days=10),
+            duration_days=1,
+            quantity=8,
+        )
+        CartItem.objects.create(
+            cart=sess_cart2,
+            product=self.bulk_product,
+            start_date=TOMORROW + timedelta(days=11),
+            duration_days=1,
+            quantity=5,
+        )
+        services._merge_cart(sess_cart2, user_cart)
+        self.assertFalse(Cart.objects.filter(pk=sess_cart2.pk).exists())
+        total_units = sum(user_cart.items.values_list("quantity", flat=True))
+        self.assertEqual(total_units, MAX_CART_TOTAL_UNITS)
+        for item in user_cart.items.all():
+            self.assertLessEqual(item.quantity, MAX_CART_ITEM_QTY)
+        self.assertLessEqual(user_cart.items.count(), MAX_CART_ITEMS)
+
+        # Skenario 3: cap MAX_CART_ITEMS (20 baris) saat merge
+        user_cart.items.all().delete()
+        for idx in range(19):
+            CartItem.objects.create(
+                cart=user_cart,
+                product=self.bulk_product,
+                start_date=TOMORROW + timedelta(days=idx),
+                duration_days=1,
+                quantity=1,
+            )
+        sess_cart3 = Cart.objects.create(session_key="merge-row-cap")
+        for idx in range(20, 25):
+            CartItem.objects.create(
+                cart=sess_cart3,
+                product=self.bulk_product,
+                start_date=TOMORROW + timedelta(days=idx),
+                duration_days=1,
+                quantity=1,
+            )
+        services._merge_cart(sess_cart3, user_cart)
+        self.assertFalse(Cart.objects.filter(pk=sess_cart3.pk).exists())
+        self.assertEqual(user_cart.items.count(), MAX_CART_ITEMS)
+        self.assertLessEqual(
+            sum(user_cart.items.values_list("quantity", flat=True)),
+            MAX_CART_TOTAL_UNITS,
+        )
+
+
 
 
 

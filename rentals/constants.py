@@ -5,6 +5,11 @@ from config.site_info import WHATSAPP_NUMBER
 # Tarif denda keterlambatan harian tetap (Rp 10.000 / hari).
 LATE_FEE_PER_DAY = 10_000
 
+# Batas anti-DoS keranjang belanja.
+MAX_CART_ITEMS = 20
+MAX_CART_ITEM_QTY = 10
+MAX_CART_TOTAL_UNITS = 50
+
 BANK_ACCOUNTS = [
     {
         "method": "TRANSFER_BCA",
