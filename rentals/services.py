@@ -243,7 +243,12 @@ def add_item_to_cart(cart: Cart, product: Product, *, start_date, duration_days,
         )
 
     with transaction.atomic():
-        Cart.objects.select_for_update().get(pk=cart.pk)
+        try:
+            Cart.objects.select_for_update().get(pk=cart.pk)
+        except Cart.DoesNotExist:
+            raise CartError(
+                "Keranjang telah berubah. Silakan muat ulang halaman."
+            )
         item = (
             CartItem.objects.select_for_update()
             .filter(
@@ -290,12 +295,17 @@ def update_item_quantity(item: CartItem, quantity: int) -> CartItem:
         raise CartError("Jumlah unit minimal 1.")
 
     with transaction.atomic():
-        Cart.objects.select_for_update().get(pk=item.cart_id)
-        locked_item = (
-            CartItem.objects.select_for_update()
-            .select_related("product", "cart")
-            .get(pk=item.pk)
-        )
+        try:
+            Cart.objects.select_for_update().get(pk=item.cart_id)
+            locked_item = (
+                CartItem.objects.select_for_update(of=("self",))
+                .select_related("product", "cart")
+                .get(pk=item.pk)
+            )
+        except (Cart.DoesNotExist, CartItem.DoesNotExist):
+            raise CartError(
+                "Keranjang atau item telah berubah. Silakan muat ulang halaman."
+            )
         if quantity > locked_item.product.available_stock:
             raise StockError(
                 f"Jumlah melebihi stok tersedia ({locked_item.product.available_stock} unit)."
@@ -334,7 +344,12 @@ def update_cart_schedule(cart: Cart, start_date, duration_days) -> Cart:
         raise CartError(f"Durasi sewa maksimal {MAX_DURATION} hari.")
 
     with transaction.atomic():
-        Cart.objects.select_for_update().get(pk=cart.pk)
+        try:
+            Cart.objects.select_for_update().get(pk=cart.pk)
+        except Cart.DoesNotExist:
+            raise CartError(
+                "Keranjang telah berubah. Silakan muat ulang halaman."
+            )
         items = list(cart.items.select_related("product").order_by("pk"))
         if not items:
             raise CartError("Keranjang masih kosong.")

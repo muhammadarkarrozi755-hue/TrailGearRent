@@ -3329,6 +3329,58 @@ class CartDoSLimitsTests(RentalTestBase):
             MAX_CART_TOTAL_UNITS,
         )
 
+    def test_update_item_quantity_locks_only_cart_item_not_product(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        cart = Cart.objects.create(user=self.customer)
+        item = services.add_item_to_cart(
+            cart,
+            self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=2,
+        )
+        with CaptureQueriesContext(connection) as ctx:
+            services.update_item_quantity(item, 4)
+
+        item_locks = [
+            q["sql"]
+            for q in ctx
+            if "rentals_cart_item" in q["sql"] and "FOR UPDATE" in q["sql"]
+        ]
+        self.assertEqual(len(item_locks), 1)
+        self.assertIn('FOR UPDATE OF "rentals_cart_item"', item_locks[0])
+
+    def test_cart_mutations_raise_cart_error_when_cart_or_item_deleted(self):
+        # Cart terhapus (mis. saat login merge di tab lain) -> CartError, bukan DoesNotExist
+        ghost_cart = Cart.objects.create(session_key="ghost-cart-race")
+        Cart.objects.filter(pk=ghost_cart.pk).delete()
+
+        with self.assertRaises(CartError):
+            services.add_item_to_cart(
+                ghost_cart,
+                self.bulk_product,
+                start_date=TOMORROW,
+                duration_days=1,
+                quantity=1,
+            )
+        with self.assertRaises(CartError):
+            services.update_cart_schedule(ghost_cart, TOMORROW, 2)
+
+        # CartItem terhapus di tab lain -> CartError, bukan CartItem.DoesNotExist
+        live_cart = Cart.objects.create(user=self.customer)
+        ghost_item = services.add_item_to_cart(
+            live_cart,
+            self.bulk_product,
+            start_date=TOMORROW,
+            duration_days=1,
+            quantity=1,
+        )
+        CartItem.objects.filter(pk=ghost_item.pk).delete()
+        with self.assertRaises(CartError):
+            services.update_item_quantity(ghost_item, 2)
+
 
 
 
