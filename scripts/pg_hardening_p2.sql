@@ -49,6 +49,8 @@ BEGIN
     END IF;
 
     -- 3. Pindahkan kepemilikan seluruh tabel, sequence, dan fungsi trigger di schema public ke postgres (AUD-H13).
+    -- Pastikan tidak ada constraint FK deferred yang masih pending sebelum ALTER OWNER.
+    SET CONSTRAINTS ALL IMMEDIATE;
     ALTER FUNCTION public.enforce_maker_checker_order() OWNER TO postgres;
 
     FOR rec IN

@@ -3869,6 +3869,65 @@ class PiiAccessLogDedupTests(TestCase):
         self.assertIn("jalur=order_detail", events[0].description)
 
 
+class FriendHardeningPortTests(TestCase):
+    """Regresi untuk 3 perbaikan terpilih: UAR rolvaliduntil, pg_hardening_p2.sql, dan DJANGO_ADMIN_URL."""
+
+    def test_uar_handles_rolvaliduntil_infinity_and_neg_infinity(self):
+        from django.db import connection
+        from accounts.views import _build_user_access_review
+
+        if connection.vendor != "postgresql":
+            self.skipTest("Memerlukan PostgreSQL.")
+
+        with connection.cursor() as cur:
+            cur.execute("DROP ROLE IF EXISTS tg_uar_inf_test")
+            cur.execute("DROP ROLE IF EXISTS tg_uar_neginf_test")
+            cur.execute("CREATE ROLE tg_uar_inf_test NOLOGIN VALID UNTIL 'infinity'")
+            cur.execute("CREATE ROLE tg_uar_neginf_test NOLOGIN VALID UNTIL '-infinity'")
+        try:
+            _, db_rows, _ = _build_user_access_review()
+        finally:
+            with connection.cursor() as cur:
+                cur.execute("DROP ROLE IF EXISTS tg_uar_inf_test")
+                cur.execute("DROP ROLE IF EXISTS tg_uar_neginf_test")
+
+        by_name = {row["rolname"]: row for row in db_rows}
+        self.assertIn("tg_uar_inf_test", by_name)
+        self.assertIsNone(by_name["tg_uar_inf_test"]["rolvaliduntil"])
+        self.assertEqual(by_name["tg_uar_inf_test"]["badge"], "active")
+
+        self.assertIn("tg_uar_neginf_test", by_name)
+        self.assertIsNotNone(by_name["tg_uar_neginf_test"]["rolvaliduntil"])
+        self.assertEqual(by_name["tg_uar_neginf_test"]["badge"], "cancelled")
+
+    def test_pg_hardening_p2_sql_sets_constraints_immediate(self):
+        from pathlib import Path
+        from django.conf import settings
+
+        sql_path = Path(settings.BASE_DIR) / "scripts" / "pg_hardening_p2.sql"
+        text = sql_path.read_text(encoding="utf-8")
+        immediate_idx = text.find("SET CONSTRAINTS ALL IMMEDIATE;")
+        alter_fn_idx = text.find(
+            "ALTER FUNCTION public.enforce_maker_checker_order() OWNER TO postgres;"
+        )
+        self.assertNotEqual(immediate_idx, -1)
+        self.assertNotEqual(alter_fn_idx, -1)
+        self.assertLess(immediate_idx, alter_fn_idx)
+
+    @override_settings(DJANGO_ADMIN_URL="panel-internal/")
+    def test_password_expiry_middleware_respects_custom_admin_url(self):
+        from django.http import HttpResponse
+        from django.test import RequestFactory
+        from accounts.middleware import PasswordExpiryMiddleware
+
+        rf = RequestFactory()
+        mw = PasswordExpiryMiddleware(lambda req: HttpResponse("ok"))
+        self.assertTrue(mw._is_allowed(rf.get("/panel-internal/password_change/")))
+        self.assertTrue(mw._is_allowed(rf.get("/panel-internal/logout/")))
+        self.assertFalse(mw._is_allowed(rf.get("/admin/password_change/")))
+
+
+
 
 
 

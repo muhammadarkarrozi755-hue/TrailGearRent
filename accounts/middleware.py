@@ -48,8 +48,9 @@ class PasswordExpiryMiddleware:
         if path.startswith(("/login/", "/logout/", "/register/")):
             return True
 
-        # Django admin: hanya ganti password & logout yang diizinkan.
-        if path.startswith("/admin/password_change/") or path == "/admin/logout/":
+        # Django admin: hanya ganti password & logout yang diizinkan (hormati DJANGO_ADMIN_URL).
+        admin_root = "/" + getattr(settings, "DJANGO_ADMIN_URL", "admin/").strip("/") + "/"
+        if path.startswith(f"{admin_root}password_change/") or path == f"{admin_root}logout/":
             return True
 
         return False

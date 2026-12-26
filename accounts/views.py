@@ -1386,7 +1386,11 @@ def _build_user_access_review():
         with connection.cursor() as cur:
             cur.execute(
                 "SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, "
-                "rolcanlogin, rolvaliduntil "
+                "rolcanlogin, "
+                "CASE "
+                "WHEN rolvaliduntil = 'infinity'::timestamptz THEN NULL "
+                "WHEN rolvaliduntil = '-infinity'::timestamptz THEN 'epoch'::timestamptz "
+                "ELSE rolvaliduntil END AS rolvaliduntil "
                 "FROM pg_roles WHERE rolname NOT LIKE 'pg_%' ORDER BY rolname"
             )
             now_ts = timezone.now()
