@@ -141,7 +141,7 @@ class EventFeedLabelTests(TestCase):
         self.client.force_login(cust)
 
         resp = self.client.get("/api/secops/summary")
-        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.status_code, 404)
         self.assertTrue(
             SecurityEvent.objects.filter(
                 user=cust,

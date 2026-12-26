@@ -1,16 +1,17 @@
-"""Proteksi view berbasis role (Django Groups).
+"""Proteksi view berbasis role (Django Groups) dengan Full Stealth 404.
 
 Contoh:
     @role_required(ROLE_ADMIN)
     def admin_dashboard(request): ...
 
-Superuser selalu lolos. User yang login tapi tidak punya role yang cocok
-mendapat 403 (bukan 404), dan percobaannya dicatat sebagai ACCESS_DENIED.
+Superuser selalu lolos. Pengunjung anonim maupun user login tanpa role yang
+cocok mendapat HTTP 404 (identik dengan halaman tidak ada untuk mencegah
+route enumeration), dan percobaan user login tetap dicatat sebagai ACCESS_DENIED.
 """
 
 from functools import wraps
 
-from django.shortcuts import render
+from django.http import Http404
 from django.views.decorators.cache import never_cache
 
 from .models import SecurityEvent
@@ -24,10 +25,7 @@ def role_required(*roles):
         @never_cache
         def _wrapped(request, *args, **kwargs):
             if not request.user.is_authenticated:
-                # Biarkan login_required yang menangani redirect ke /login/.
-                from django.contrib.auth.views import redirect_to_login
-
-                return redirect_to_login(request.get_full_path())
+                raise Http404()
 
             if has_role(request.user, *roles):
                 return view_func(request, *args, **kwargs)
@@ -42,12 +40,7 @@ def role_required(*roles):
                     f"butuh={','.join(roles)}"
                 ),
             )
-            return render(
-                request,
-                "accounts/403.html",
-                {},
-                status=403,
-            )
+            raise Http404()
 
         return _wrapped
 

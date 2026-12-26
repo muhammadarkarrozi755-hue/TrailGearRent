@@ -665,7 +665,7 @@ class StaffActionTests(RentalTestBase):
                 "rentals:staff_order_action", args=[order.order_code, "confirm"]
             )
         )
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
         order.refresh_from_db()
         self.assertEqual(order.status, RentalOrder.Status.MENUNGGU_PEMBAYARAN)
 
@@ -1177,10 +1177,10 @@ class ReturnInspectionTests(RentalTestBase):
     def test_customer_cannot_open_or_post_inspection(self):
         order = self.make_in_progress_order(quantity=1)
         self.client.force_login(self.customer)
-        self.assertEqual(self.client.get(self.inspection_url(order)).status_code, 403)
+        self.assertEqual(self.client.get(self.inspection_url(order)).status_code, 404)
         self.assertEqual(
             self.client.post(self.inspection_url(order), self.payload(order)).status_code,
-            403,
+            404,
         )
         order.refresh_from_db()
         self.assertEqual(order.status, RentalOrder.Status.DIAMBIL)
@@ -1189,8 +1189,8 @@ class ReturnInspectionTests(RentalTestBase):
         order = self.make_in_progress_order(quantity=1)
         self.client.logout()
         response = self.client.get(self.inspection_url(order))
-        self.assertEqual(response.status_code, 302)
-        self.assertIn("/login/", response.url)
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn("Location", response)
 
     # ---- pelunasan denda ----------------------------------------------
     def test_settle_fine_marks_lunas_and_logs(self):
@@ -1218,7 +1218,7 @@ class ReturnInspectionTests(RentalTestBase):
         response = self.client.post(
             reverse("rentals:settle_fine", args=[order.order_code])
         )
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
 
 
 # ---------------------------------------------------------------------------
@@ -1498,14 +1498,14 @@ class StaffOrderLookupTests(RentalTestBase):
         res_anon = self.client.post(
             reverse("rentals:staff_order_lookup"), {"q": self.order.order_code}
         )
-        self.assertEqual(res_anon.status_code, 302)
-        self.assertIn("/login/", res_anon.url)
+        self.assertEqual(res_anon.status_code, 404)
+        self.assertNotIn("Location", res_anon)
 
         self.client.force_login(self.customer)
         res_cust = self.client.post(
             reverse("rentals:staff_order_lookup"), {"q": self.order.order_code}
         )
-        self.assertEqual(res_cust.status_code, 403)
+        self.assertEqual(res_cust.status_code, 404)
 
     def test_cashier_dashboard_includes_scan_modal(self):
         self.client.force_login(self.cashier)

@@ -702,7 +702,7 @@ class RoleSystemTests(BaseAuthTest):
     def test_customer_blocked_from_admin_dashboard(self):
         self.client.force_login(self.customer)
         response = self.client.get(reverse("accounts:admin_dashboard"))
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
         self.assertTrue(
             SecurityEvent.objects.filter(
                 event_type=SecurityEvent.ACCESS_DENIED, user=self.customer
@@ -712,7 +712,7 @@ class RoleSystemTests(BaseAuthTest):
     def test_customer_blocked_from_cashier_dashboard(self):
         self.client.force_login(self.customer)
         self.assertEqual(
-            self.client.get(reverse("accounts:cashier_dashboard")).status_code, 403
+            self.client.get(reverse("accounts:cashier_dashboard")).status_code, 404
         )
 
     def test_cashier_can_open_cashier_dashboard_only(self):
@@ -721,7 +721,7 @@ class RoleSystemTests(BaseAuthTest):
             self.client.get(reverse("accounts:cashier_dashboard")).status_code, 200
         )
         self.assertEqual(
-            self.client.get(reverse("accounts:admin_dashboard")).status_code, 403
+            self.client.get(reverse("accounts:admin_dashboard")).status_code, 404
         )
 
     def test_admin_can_open_both_dashboards(self):
@@ -736,10 +736,10 @@ class RoleSystemTests(BaseAuthTest):
     def test_user_without_role_blocked_everywhere(self):
         self.client.force_login(self.client_user)
         self.assertEqual(
-            self.client.get(reverse("accounts:admin_dashboard")).status_code, 403
+            self.client.get(reverse("accounts:admin_dashboard")).status_code, 404
         )
         self.assertEqual(
-            self.client.get(reverse("accounts:cashier_dashboard")).status_code, 403
+            self.client.get(reverse("accounts:cashier_dashboard")).status_code, 404
         )
 
     def test_superuser_bypasses_role_check(self):
@@ -754,8 +754,8 @@ class RoleSystemTests(BaseAuthTest):
     def test_anonymous_redirected_to_login(self):
         for name in ("accounts:admin_dashboard", "accounts:cashier_dashboard"):
             response = self.client.get(reverse(name))
-            self.assertEqual(response.status_code, 302)
-            self.assertIn("/login/", response["Location"])
+            self.assertEqual(response.status_code, 404)
+            self.assertNotIn("Location", response)
 
     def test_admin_dashboard_shows_real_users_not_demo_data(self):
         self.client.force_login(self.admin)
@@ -1234,12 +1234,12 @@ class AdminAreaPagesTest(TestCase):
         self.client.force_login(self.customer)
         for name in self.ADMIN_PAGES:
             with self.subTest(page=name):
-                self.assertEqual(self.client.get(reverse(name)).status_code, 403)
+                self.assertEqual(self.client.get(reverse(name)).status_code, 404)
 
     def test_anonymous_redirected_to_login(self):
         response = self.client.get(reverse("accounts:admin_users"))
-        self.assertEqual(response.status_code, 302)
-        self.assertIn("/login/", response.url)
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn("Location", response)
 
     def test_user_toggle_deactivates_and_cannot_toggle_self(self):
         from accounts.roles import ROLE_CUSTOMER, assign_role
@@ -1389,12 +1389,12 @@ class CashierCustomersPageTests(TestCase):
     def test_customer_forbidden(self):
         self.client.force_login(self.customer)
         response = self.client.get(reverse("accounts:cashier_customers"))
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
 
     def test_anonymous_redirected(self):
         response = self.client.get(reverse("accounts:cashier_customers"))
-        self.assertEqual(response.status_code, 302)
-        self.assertIn("/login/", response.url)
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn("Location", response)
 
     def test_sidebar_link_points_to_customers_page(self):
         self.client.force_login(self.cashier)
@@ -1692,7 +1692,7 @@ class AdminDashboardComprehensiveSecurityTests(TestCase):
             self.client.force_login(actor)
             for url in protected_urls:
                 res = self.client.get(url)
-                self.assertEqual(res.status_code, 403, msg=f"{actor.username} -> {url}")
+                self.assertEqual(res.status_code, 404, msg=f"{actor.username} -> {url}")
 
         self.assertGreaterEqual(
             SecurityEvent.objects.filter(event_type=SecurityEvent.ACCESS_DENIED).count(),
@@ -4016,6 +4016,104 @@ class StealthStaffPortalPrefixTests(BaseAuthTest):
             for mod in (accounts_urls, rentals_urls, secops_urls, config_urls):
                 importlib.reload(mod)
             clear_url_caches()
+
+
+class StealthRoleAccessTests(BaseAuthTest):
+    """Regresi Task 2: Full Stealth 404 pada @role_required & @admin_required."""
+
+    def setUp(self):
+        super().setUp()
+        from accounts.roles import (
+            ROLE_ADMIN,
+            ROLE_CASHIER,
+            ROLE_CUSTOMER,
+            assign_role,
+            ensure_roles,
+        )
+
+        ensure_roles()
+        self.customer = self.make_user(username="st_cust", email="st_cust@example.com")
+        self.cashier = self.make_user(username="st_cashier", email="st_cashier@example.com")
+        self.admin = self.make_user(username="st_admin", email="st_admin@example.com")
+        assign_role(self.customer, ROLE_CUSTOMER)
+        assign_role(self.cashier, ROLE_CASHIER)
+        assign_role(self.admin, ROLE_ADMIN)
+
+    def test_anonymous_staff_and_secops_routes_return_404_without_redirect(self):
+        from django.urls import reverse
+
+        targets = [
+            reverse("accounts:admin_dashboard"),
+            reverse("accounts:admin_users"),
+            reverse("accounts:admin_security"),
+            reverse("accounts:cashier_dashboard"),
+            reverse("rentals:staff_order_list"),
+            reverse("secops:console"),
+            reverse("secops:api_events"),
+            reverse("secops:api_summary"),
+            reverse("secops:api_health"),
+            reverse("secops:api_detections"),
+        ]
+        for url in targets:
+            resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 404, msg=f"Anonim GET {url} harus 404")
+            self.assertNotIn("Location", resp)
+        # POST anonim ke endpoint GET-only SecOps juga harus 404 (bukan 405)
+        self.assertEqual(self.client.post(reverse("secops:api_health")).status_code, 404)
+
+    def test_wrong_role_authenticated_returns_404_and_logs_access_denied(self):
+        from django.urls import reverse
+
+        self.client.force_login(self.customer)
+        for url in (
+            reverse("accounts:admin_dashboard"),
+            reverse("accounts:cashier_dashboard"),
+            reverse("rentals:staff_order_list"),
+            reverse("secops:console"),
+            reverse("secops:api_summary"),
+        ):
+            before = SecurityEvent.objects.filter(
+                event_type=SecurityEvent.ACCESS_DENIED,
+                status=SecurityEvent.STATUS_BLOCKED,
+                user=self.customer,
+            ).count()
+            resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 404, msg=f"Customer GET {url} harus 404")
+            after = SecurityEvent.objects.filter(
+                event_type=SecurityEvent.ACCESS_DENIED,
+                status=SecurityEvent.STATUS_BLOCKED,
+                user=self.customer,
+            ).count()
+            self.assertEqual(
+                after, before + 1, msg=f"ACCESS_DENIED harus tetap tercatat untuk {url}"
+            )
+
+        self.client.force_login(self.cashier)
+        resp_admin = self.client.get(reverse("accounts:admin_dashboard"))
+        self.assertEqual(resp_admin.status_code, 404)
+        self.assertTrue(
+            SecurityEvent.objects.filter(
+                event_type=SecurityEvent.ACCESS_DENIED,
+                status=SecurityEvent.STATUS_BLOCKED,
+                user=self.cashier,
+            ).exists()
+        )
+
+    def test_admin_and_cashier_login_still_redirect_to_portal(self):
+        from django.urls import reverse
+
+        res_admin = self.client.post(
+            reverse("accounts:login"),
+            {"username": self.admin.username, "password": GOOD_PASSWORD},
+        )
+        self.assertRedirects(res_admin, reverse("accounts:admin_dashboard"))
+
+        self.client.logout()
+        res_cashier = self.client.post(
+            reverse("accounts:login"),
+            {"username": self.cashier.username, "password": GOOD_PASSWORD},
+        )
+        self.assertRedirects(res_cashier, reverse("accounts:cashier_dashboard"))
 
 
 

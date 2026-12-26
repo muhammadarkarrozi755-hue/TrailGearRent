@@ -20,7 +20,7 @@ from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache
-from django.http import JsonResponse
+from django.http import Http404, JsonResponse
 from django.views.decorators.http import require_GET
 
 from accounts.models import SecurityEvent
@@ -73,7 +73,7 @@ def cfg_enabled(key: str, default: bool) -> bool:
 
 
 def admin_required(view):
-    """Admin-only, dengan balasan JSON (bukan HTML 403) untuk endpoint API."""
+    """Admin-only dengan Full Stealth 404 agar endpoint SecOps tak ter-enumerasi."""
     from functools import wraps
 
     from accounts.roles import has_role
@@ -83,10 +83,7 @@ def admin_required(view):
     def _wrapped(request, *args, **kwargs):
         user = getattr(request, "user", None)
         if not user or not user.is_authenticated:
-            return JsonResponse(
-                {"ok": False, "error": "butuh login", "code": "unauthenticated"},
-                status=401,
-            )
+            raise Http404()
         if not has_role(user, ROLE_ADMIN):
             log_event(
                 request,
@@ -95,18 +92,15 @@ def admin_required(view):
                 user=user,
                 description=f"path={request.path} butuh=Admin",
             )
-            return JsonResponse(
-                {"ok": False, "error": "butuh role Admin", "code": "forbidden"},
-                status=403,
-            )
+            raise Http404()
         return view(request, *args, **kwargs)
 
     return _wrapped
 
 
 # -------------------------------------------------------------------- health
-@require_GET
 @admin_required
+@require_GET
 def health(request):
     registry = build_registry()
     started = time.perf_counter()
@@ -125,8 +119,8 @@ def health(request):
 
 
 # -------------------------------------------------------------------- events
-@require_GET
 @admin_required
+@require_GET
 def events(request):
     """Umpan peristiwa gabungan (audit + log), terbaru lebih dulu."""
     try:
@@ -170,8 +164,8 @@ def events(request):
 
 
 # ---------------------------------------------------------------- detections
-@require_GET
 @admin_required
+@require_GET
 def detections(request):
     """Daftar temuan rule engine (tanpa agregat event)."""
     try:
@@ -198,8 +192,8 @@ def detections(request):
 
 
 # ------------------------------------------------------------------- summary
-@require_GET
 @admin_required
+@require_GET
 def summary(request):
     """Agregat 24 jam terakhir (bisa diubah lewat `?hours=`)."""
     try:
