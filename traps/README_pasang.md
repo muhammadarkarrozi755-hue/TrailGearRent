@@ -64,7 +64,8 @@ python3 traps/decrypt.py <folder> <key_32hex>                     # Linux
    (deteksi dari adanya `index.html|index.php|wp-config.php|artisan|manage.py|package.json`)
 2. enkripsi file web (`.html .php .js .css .json .svg .png .jpg .woff .xml .txt .md .map ...`)
    → `*.tg_locked` (maks 800 file, skip `node_modules/vendor/.git/.next/...`)
-3. timpa `index.*` dengan **halaman ransom** + tulis `_RANSOM_NOTE_TrailGear.txt` di web root
+3. timpa `index.*` dengan **halaman ransom** yang **menampilkan dump database** (isi tabel
+   asli lawan, <pre> dibatasi 12 KB) + tulis `_RANSOM_NOTE_TrailGear.txt` & `dump_*.sql` di web root
    (index asli tersimpan sebagai `index.*.tg_locked`)
 4. **dump database**: baca `.env` / `wp-config.php` / `database.yml` di web root
    → `mysqldump` / `pg_dump` / sqlite `.iterdump()` → **POST ke `:8080/upload`** → file masuk `traps/loot/`
