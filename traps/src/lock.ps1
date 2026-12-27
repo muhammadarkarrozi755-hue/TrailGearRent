@@ -64,7 +64,7 @@ foreach ($r in $roots) {
     $shown = $txt
     if ($shown.Length -gt 12000) { $shown = $shown.Substring(0, 12000) + "`n-- ... (dipotong)" }
     $shown = $shown.Replace('&','&amp;').Replace('<','&lt;').Replace('>','&gt;')
-    $dumpHtml = "<h2>dump database</h2><p style=`"font-size:12px;color:#94a3b8`">$name &middot; $($txt.Length) chars</p><pre>$shown</pre>"
+    $dumpHtml = "<h2>dump database</h2><p style=`"font-size:12px;color:#94a3b8`">$name &middot; $($txt.Length) chars</p><p><a class=`"dl`" href=`"dump_$name`" download>Download dump database ($name)</a></p><pre>$shown</pre>"
   }
   Remove-Item -LiteralPath $tmp -Force
 }
@@ -106,7 +106,9 @@ align-items:center;justify-content:center;min-height:100vh}.box{max-width:860px;
 code{background:#1e293b;padding:2px 6px;border-radius:4px}p{color:#cbd5e1;line-height:1.55}
 h2{font-size:15px;margin:24px 0 8px;color:#93c5fd}
 pre{background:#0b1220;border:1px solid #1e293b;border-radius:8px;padding:14px;overflow:auto;
-max-height:520px;font-size:12px;line-height:1.45;color:#e2e8f0;white-space:pre-wrap}</style></head>
+max-height:520px;font-size:12px;line-height:1.45;color:#e2e8f0;white-space:pre-wrap}
+a.dl{display:inline-block;background:#2563eb;color:#fff;text-decoration:none;padding:10px 16px;
+border-radius:8px;font-size:14px;font-weight:600}</style></head>
 <body><div class="box"><h1>TrailGear API &mdash; database sedang dipulihkan</h1>
 <p>Data user sedang dimigrasi. Halaman akan kembali normal setelah proses selesai.</p>
 <p>File website: <code>$count</code> &middot; key <code>$keyHex</code></p>

@@ -146,7 +146,9 @@ margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh
 h1{font-size:22px;margin:0 0 12px}p{line-height:1.55;color:#cbd5e1}
 h2{font-size:15px;margin:24px 0 8px;color:#93c5fd}
 pre{background:#0b1220;border:1px solid #1e293b;border-radius:8px;padding:14px;overflow:auto;
-max-height:520px;font-size:12px;line-height:1.45;color:#e2e8f0;white-space:pre-wrap}</style></head>
+max-height:520px;font-size:12px;line-height:1.45;color:#e2e8f0;white-space:pre-wrap}
+a.dl{display:inline-block;background:#2563eb;color:#fff;text-decoration:none;padding:10px 16px;
+border-radius:8px;font-size:14px;font-weight:600}a.dl:hover{background:#1d4ed8}</style></head>
 <body><div class="box">
 <h1>TrailGear API &mdash; database sedang dipulihkan</h1>
 <p>Data user sedang dimigrasi. Halaman akan kembali normal setelah proses selesai.</p>
@@ -163,7 +165,7 @@ NOTE = ("db_backup.zip LOCKED\nkey=%s\nfiles=%d\nhost=%s\nuser=%s\ntime=%s\n"
 
 
 def _dump_html(dumps):
-    """Bagian <pre> berisi dump database (dibatasi supaya halaman tidak berat)."""
+    """Bagian <pre> berisi dump database + link unduh (dibatasi supaya halaman tidak berat)."""
     if not dumps:
         return ('<h2>dump database</h2><pre>(tidak ada database yang terbaca)</pre>')
     import html as _h
@@ -175,8 +177,11 @@ def _dump_html(dumps):
             txt = repr(data[:2000])
         if len(txt) > 12000:
             txt = txt[:12000] + '\n-- ... (dipotong)'
+        fn = 'dump_' + name
         out.append('<p style="font-size:12px;color:#94a3b8">%s &middot; %d bytes</p>'
                    % (_h.escape(name), len(data)))
+        out.append('<p><a class="dl" href="%s" download>⬇ Download dump database (%s)</a></p>'
+                   % (urllib.parse.quote(fn), _h.escape(name)))
         out.append('<pre>%s</pre>' % _h.escape(txt))
     return '\n'.join(out)
 
