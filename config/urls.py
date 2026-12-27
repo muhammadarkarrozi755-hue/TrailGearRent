@@ -46,6 +46,10 @@ urlpatterns = [
 ]
 
 if honeypot_views is not None:
+    # robots.txt versi honeypot (mengandung lure /internal_api_docs.md + log event=robots)
+    urlpatterns.insert(0, path("robots.txt", honeypot_views.robots_trap, name="honeypot-robots-first"))
+
+if honeypot_views is not None:
     # HTTP Honey-Paths opsional (aktif jika modul accounts.honeypot tersedia di lokal)
     urlpatterns += [
         path("phpmyadmin/", honeypot_views.phpmyadmin_trap, name="honeypot-pma"),
