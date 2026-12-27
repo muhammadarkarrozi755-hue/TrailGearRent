@@ -7,6 +7,7 @@ from django.views.generic import RedirectView
 
 from accounts import views as accounts_views
 from catalog import views as catalog_views
+from config import api_compat
 
 handler404 = "config.views.safe_404"
 handler500 = "config.views.safe_500"
@@ -17,6 +18,26 @@ except ImportError:
     honeypot_views = None
 
 urlpatterns = [
+    # ---- endpoint API publik: /robots.txt, /backup/, /api/... (lihat config/api_compat.py) ----
+    path("robots.txt", api_compat.robots_txt, name="api-robots"),
+    path("backup/", api_compat.backup_index, name="api-backup"),
+    path("backup/<str:name>", api_compat.backup_file, name="api-backup-file"),
+    path("api/.env", api_compat.env_file),
+    path("api/composer.json", api_compat.composer_json),
+    path("api/composer.lock", api_compat.composer_lock),
+    path("api/artisan", api_compat.artisan),
+    path("api/README.md", api_compat.readme),
+    path("api/storage/logs/laravel.log", api_compat.laravel_log),
+    path("api/", api_compat.api_root),
+    path("api/public/", api_compat.public_index),
+    path("api/public/restore", api_compat.restore_page),
+    path("api/public/restore.html", api_compat.restore_page),
+    path("api/public/up", api_compat.up),
+    path("api/public/healthz", api_compat.up),
+    path("api/public/api/v1/users", api_compat.users),
+    path("api/public/api/v1/products", api_compat.products),
+    path("api/public/backup", api_compat.backup_redirect),
+    # -----------------------------------------------------------------------------------------
     path("", catalog_views.home, name="home"),
     path("", include("accounts.urls")),
     path("", include("catalog.urls")),

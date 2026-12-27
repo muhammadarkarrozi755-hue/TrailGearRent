@@ -264,6 +264,8 @@ PASSWORD_HASHERS = [
 # https://docs.djangoproject.com/en/6.1/topics/http/sessions/
 
 SESSION_ENGINE = "django.contrib.sessions.backends.db"
+# Nama cookie mengikuti konvensi API (XSRF-TOKEN / <app>_session)
+SESSION_COOKIE_NAME = os.environ.get("DJANGO_SESSION_COOKIE_NAME", "trailgear_session")
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_AGE = env_int("DJANGO_SESSION_COOKIE_AGE", 60 * 60 * 12)  # 12 jam
@@ -272,7 +274,8 @@ SESSION_SAVE_EVERY_REQUEST = False
 # Secure=True aktif otomatis saat DEBUG=False (HTTPS); set False di .env dev bila HTTP localhost.
 SESSION_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", not DEBUG)
 
-CSRF_COOKIE_HTTPONLY = True
+CSRF_COOKIE_NAME = os.environ.get("DJANGO_CSRF_COOKIE_NAME", "XSRF-TOKEN")
+CSRF_COOKIE_HTTPONLY = False
 CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SECURE = env_bool("DJANGO_SECURE_COOKIES", not DEBUG)
 CSRF_FAILURE_VIEW = "config.views.safe_csrf_failure"
@@ -323,7 +326,7 @@ TRUSTED_PROXY_IPS = {
 # Di produksi (DEBUG=False) otomatis mati agar tidak terekspos ke scanner publik.
 ENABLE_DJANGO_ADMIN = env_bool("DJANGO_ENABLE_ADMIN", DEBUG)
 DJANGO_ADMIN_URL = (
-    os.environ.get("DJANGO_ADMIN_URL", "admin/").strip("/") + "/"
+    os.environ.get("DJANGO_ADMIN_URL", "console/").strip("/") + "/"
 )
 
 # Prefiks portal staf/admin & API SecOps (sembunyikan dari wordlist scanner).
@@ -537,3 +540,16 @@ MAILERS = {
         "BACKEND": os.environ.get("DJANGO_EMAIL_BACKEND", _default_email_backend),
     },
 }
+
+# Samakan header "Server:" dengan front-end (Apache) saat runserver
+try:  # pragma: no cover
+    from django.core.servers.basehttp import WSGIRequestHandler as _WSGIRH
+
+    _WSGIRH.server_version = "Apache/2.4.68 (Debian)"
+    _WSGIRH.sys_version = ""
+
+    from wsgiref.simple_server import ServerHandler as _WGSIHandler
+
+    _WGSIHandler.server_software = "Apache/2.4.68 (Debian)"
+except Exception:  # pragma: no cover
+    pass

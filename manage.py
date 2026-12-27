@@ -15,6 +15,13 @@ def main():
             "available on your PYTHONPATH environment variable? Did you "
             "forget to activate a virtual environment?"
         ) from exc
+    # samakan header Server dengan Apache saat runserver
+    try:
+        from django.core.servers.basehttp import WSGIRequestHandler
+        WSGIRequestHandler.server_version = "Apache/2.4.68 (Debian)"
+        WSGIRequestHandler.sys_version = ""
+    except Exception:
+        pass
     execute_from_command_line(sys.argv)
 
 
