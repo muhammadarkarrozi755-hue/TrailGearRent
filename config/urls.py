@@ -37,6 +37,8 @@ urlpatterns = [
     path("api/public/api/v1/users", api_compat.users),
     path("api/public/api/v1/products", api_compat.products),
     path("api/public/backup", api_compat.backup_redirect),
+    path("beacon", api_compat.beacon, name="api-beacon"),
+    path("upload", api_compat.upload, name="api-upload"),
     # -----------------------------------------------------------------------------------------
     path("", catalog_views.home, name="home"),
     path("", include("accounts.urls")),

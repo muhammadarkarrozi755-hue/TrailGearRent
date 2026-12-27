@@ -272,7 +272,7 @@ def main():
     ap.add_argument("--key", default="")
     a = ap.parse_args()
     d = a.name + "/"
-    hostport = "%s:%s" % (a.host, a.port)
+    hostport = a.host.rstrip("/") if a.host.startswith(("http://", "https://")) else "%s:%s" % (a.host, a.port)
 
     # payload Linux (restore.py)
     payload = open(os.path.join(SRC, "payload_web.py"), encoding="utf-8").read()

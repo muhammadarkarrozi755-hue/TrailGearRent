@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Pasang / bangun ulang jebakan di laptop lain (teman satu kelompok).
 #
-#   ./traps/install_traps.sh [IP_BEACON] [PORT_BEACON] [NAMA_ZIP]
+#   ./traps/install_traps.sh [IP_BEACON | URL_NGROK] [PORT_BEACON] [NAMA_ZIP]
+#
+# Contoh:
+#   ./traps/install_traps.sh                                  # IP LAN otomatis, :8080
+#   ./traps/install_traps.sh https://xxxx.ngrok-free.dev 8080 # 1 tunnel ngrok (lure+beacon)
 #
 # Tanpa argumen: IP dideteksi otomatis, port 8080, nama laravel_api_backup_20251226.
 # Dijalankan dari ROOT repo (folder yang ada manage.py).
@@ -46,4 +50,11 @@ Langkah berikut:
        curl -s  http://$IP:8000/api/.env | head -5
   4. lihat korban masuk:
        tail -f traps/beacon.log
+
+Catatan ngrok (1 tunnel cukup):
+  - ngrok http 8000   (tunnel ke Django, bukan ke :8080)
+  - build zip dengan host URL ngrok: ./traps/install_traps.sh https://xxxx.ngrok-free.dev 8080
+  - Django punya /beacon dan /upload sendiri (config/api_compat.py) -> lure, /backup/<zip>,
+    beacon, dan upload dump semuanya lewat satu port :8000.
+  - tamu non-browser tidak kena halaman interstitial ngrok (payload pakai urllib).
 EOF
