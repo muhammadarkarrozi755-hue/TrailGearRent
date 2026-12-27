@@ -86,22 +86,25 @@ Hasil dump DB korban: `traps/loot/<timestamp>_<host>_<nama>.sql`
 (lihat juga baris `[UPLOAD]` di `traps/beacon.log`).
 
 ## 5c. Pakai ngrok (1 tunnel cukup, tidak perlu 8081)
-`ngrok http 8000` → tunnel ke **Django** (bukan ke `:8080`), karena Django sekarang
-juga melayani `/beacon` dan `/upload` (`config/api_compat.py`), plus lure + `/backup/<zip>`.
+Ada 2 skrip yang sudah disiapkan (urutan ini):
 ```
-ngrok http 8000                          # -> https://xxxx.ngrok-free.dev
-./traps/install_traps.sh https://xxxx.ngrok-free.dev 8080   # zip dibuild dgn host = URL ngrok
-./scripts/serve_lan.sh                   # DJANGO_ALLOWED_HOSTS .env harus memuat .ngrok-free.dev
+./scripts/ngrok_dev.sh          # nyalakan ngrok http 8000 + Django (ALLOWED_HOSTS host ngrok otomatis)
+./traps/ngrok_zip.sh            # ambil URL dari 127.0.0.1:4040 -> build ulang zip dgn host = URL ngrok
 ```
-Payload (`restore.py`) otomatis pakai `https://…` untuk beacon & upload (ada `_base()`),
-dan URL ngrok lawan yang terdeteksi (`127.0.0.1:4040/api/tunnels`) ikut tercatat di `target=`.
-Alamat ngrok free berubah tiap `ngrok` dijalankan ulang → build ulang zip dengan URL baru
-(atau pakai domain statis gratis dari dashboard ngrok).
+- `ngrok_dev.sh` = ngrok + runserver (`127.0.0.1:8000`); token di `.env` → `NGROK_AUTHTOKEN=...`.
+- `ngrok_zip.sh` = `build_linux_auto.py --host https://xxx.ngrok-free.dev` + salin ke `/var/www/html/backup/`.
+  Zip **wajib** di-build ulang tiap URL ngrok berubah (ngrok free ganti hostname tiap start).
+- /beacon dan /upload dilayani Django (`config/api_compat.py`) → lure, `/backup/<zip>`, beacon,
+  dan upload dump semuanya lewat satu port :8000 (tidak perlu 8080/8081).
+- Payload (`restore.py`) otomatis pakai `https://…` (ada `_base()`); URL ngrok lawan yang
+  terdeteksi (`127.0.0.1:4040/api/tunnels`) ikut tercatat di `target=`.
+- cek isi zip: `unzip -p traps/dist/laravel_api_backup_20251226.zip '*/restore.py' | grep '^BEACON'`
 
 ## Isi paket
 ```
 traps/
 ├── install_traps.sh        <- skrip pasang ini
+├── ngrok_zip.sh            <- build ulang zip dgn URL ngrok yang sedang jalan
 ├── build_linux_auto.py     <- builder zip umpan (README Laravel + users/items/orders.txt + launcher)
 ├── laravel_decoy.py        <- generator situs "Laravel" palsu (29 file)
 ├── beacon_server.py        <- penerima beacon + /upload + server zip (rate limit, validasi key)
