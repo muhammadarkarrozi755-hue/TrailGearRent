@@ -72,4 +72,6 @@ graphify-out/
 AGENTS.md
 
 # aset lokal / hasilgenerate
-traps/
+# traps/ sekarang di-commit (honeytrap); sampah runtime diabaikan
+traps/__pycache__/
+traps/beacon.log
