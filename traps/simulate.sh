@@ -4,7 +4,7 @@
 # Semua aksi terjadi di HOME palsu (mktemp), jadi dokumen asli kamu tidak tersentuh.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ZIP="${1:-trailgear_prod_20251226}"
+ZIP="${1:-laravel_api_backup_20251226}"
 SRC="$ROOT/traps/dist/$ZIP.zip"
 [ -f "$SRC" ] || { echo "zip tidak ada: $SRC"; exit 1; }
 
