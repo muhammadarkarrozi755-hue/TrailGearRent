@@ -72,7 +72,7 @@ python3 traps/decrypt.py <folder> <key_32hex>                     # Linux
 5. **remote**: kalau situs lawan di balik ngrok, URL-nya diambil dari `127.0.0.1:4040/api/tunnels`
    (atau `~/.config/ngrok/ngrok.yml`) dan dikirim ke beacon (`target=`).
    `TRAILGEAR_TARGETS=user@host,host2` (env) → coba `ssh` + jalankan payload yang sama di sana.
-6. fallback: kalau tidak ada web root sama sekali, baru lock Documents/Desktop/Downloads/Pictures.
+6. (ransom lama yang mengunci Documents/Desktop/Downloads/Pictures sudah dihapus — target khusus web root)
 
 Kalau web-nya di-tunnel ngrok dari mesin yang sama, langkah 1–3 sudah cukup:
 lock web root lokal = situs publiknya ikut ter-ransom.

