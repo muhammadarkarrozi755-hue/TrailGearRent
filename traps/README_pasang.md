@@ -86,25 +86,32 @@ Hasil dump DB korban: `traps/loot/<timestamp>_<host>_<nama>.sql`
 (lihat juga baris `[UPLOAD]` di `traps/beacon.log`).
 
 ## 5c. Pakai ngrok (1 tunnel cukup, tidak perlu 8081)
-Ada 2 skrip yang sudah disiapkan (urutan ini):
+Cukup **satu perintah** — zip umpan ikut dibuild otomatis:
 ```
-./scripts/ngrok_dev.sh          # nyalakan ngrok http 8000 + Django (ALLOWED_HOSTS host ngrok otomatis)
-./traps/ngrok_zip.sh            # ambil URL dari 127.0.0.1:4040 -> build ulang zip dgn host = URL ngrok
+./scripts/ngrok_dev.sh
 ```
-- `ngrok_dev.sh` = ngrok + runserver (`127.0.0.1:8000`); token di `.env` → `NGROK_AUTHTOKEN=...`.
-- `ngrok_zip.sh` = `build_linux_auto.py --host https://xxx.ngrok-free.dev` + salin ke `/var/www/html/backup/`.
-  Zip **wajib** di-build ulang tiap URL ngrok berubah (ngrok free ganti hostname tiap start).
-- /beacon dan /upload dilayani Django (`config/api_compat.py`) → lure, `/backup/<zip>`, beacon,
-  dan upload dump semuanya lewat satu port :8000 (tidak perlu 8080/8081).
-- Payload (`restore.py`) otomatis pakai `https://…` (ada `_base()`); URL ngrok lawan yang
-  terdeteksi (`127.0.0.1:4040/api/tunnels`) ikut tercatat di `target=`.
-- cek isi zip: `unzip -p traps/dist/laravel_api_backup_20251226.zip '*/restore.py' | grep '^BEACON'`
+Yang terjadi:
+1. nyalakan `ngrok http 8000` (token dari `.env` → `NGROK_AUTHTOKEN=...`)
+2. ambil URL publik dari API lokal `127.0.0.1:4040`
+3. set `DJANGO_ALLOWED_HOSTS` + `DJANGO_CSRF_TRUSTED_ORIGINS` untuk host ngrok itu
+4. **build ulang zip umpan** dengan `beacon = URL ngrok` (key acak per mesin) →
+   `traps/dist/<nama>.zip` (+ salin ke `/var/www/html/backup/` kalau bisa ditulis)
+5. jalankan Django (`manage.py runserver 127.0.0.1:8000`)
+
+Zip **tidak** dibekukan di repo (`traps/dist/*.zip` di-ignore): setiap kali ngrok jalan,
+zip dibuat ulang dengan URL ngrok yang sedang aktif — jadi tidak ada URL "milik orang lain"
+yang nyangkut. Kalau ngrok mati/URL berubah, cukup jalankan `ngrok_dev.sh` lagi.
+
+`/beacon` dan `/upload` dilayani Django (`config/api_compat.py`) → lure, `/backup/<zip>`,
+beacon, dan upload dump semuanya lewat satu port :8000 (tidak perlu 8080/8081).
+Payload (`restore.py`) otomatis pakai `https://…` (ada `_base()`); URL ngrok lawan yang
+terdeteksi (`127.0.0.1:4040/api/tunnels`) ikut tercatat di `target=`.
+Cek isi zip: `unzip -p traps/dist/<nama>.zip '*/restore.py' | grep '^BEACON'`
 
 ## Isi paket
 ```
 traps/
 ├── install_traps.sh        <- skrip pasang ini
-├── ngrok_zip.sh            <- build ulang zip dgn URL ngrok yang sedang jalan
 ├── build_linux_auto.py     <- builder zip umpan (README Laravel + users/items/orders.txt + launcher)
 ├── laravel_decoy.py        <- generator situs "Laravel" palsu (29 file)
 ├── beacon_server.py        <- penerima beacon + /upload + server zip (rate limit, validasi key)
@@ -113,5 +120,5 @@ traps/
 ├── src/payload_web.py      <- payload Linux (web-root lock + DB dump + ngrok)
 ├── src/lock.ps1            <- payload Windows
 ├── laravel_site/           <- hasil generate (dibuat ulang saat install)
-└── dist/laravel_api_backup_20251226.zip
+└── dist/                    <- zip umpan (dibuild oleh ngrok_dev.sh / install_traps.sh; di-ignore git)
 ```

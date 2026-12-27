@@ -103,6 +103,21 @@ fi
 
 HOST="${PUBLIC_URL#https://}"
 
+# --- 5b. build ulang zip umpan supaya beacon = URL ngrok INI -----------------
+ZIP_NAME="${ZIP_NAME:-laravel_api_backup_20251226}"
+if [[ -f traps/build_linux_auto.py ]]; then
+  echo "→ build zip umpan '$ZIP_NAME' (beacon = $PUBLIC_URL, key acak per mesin)"
+  "$PY" traps/build_linux_auto.py --host "$PUBLIC_URL" --port 8080 \
+        --name "$ZIP_NAME" --key '' >/dev/null 2>&1 \
+    && echo "  ✓ traps/dist/$ZIP_NAME.zip" \
+    || echo "  ! gagal build zip (lanjut saja; /backup/ akan kosong)" >&2
+  if mkdir -p /var/www/html/backup 2>/dev/null; then
+    cp -f "traps/dist/$ZIP_NAME.zip" "/var/www/html/backup/$ZIP_NAME.zip" 2>/dev/null || true
+  fi
+else
+  echo "! traps/build_linux_auto.py tidak ada — zip umpan tidak dibuild" >&2
+fi
+
 # --- 6. jalankan Django dengan host ngrok diizinkan --------------------------
 export DJANGO_ALLOWED_HOSTS="127.0.0.1,localhost,${HOST},${DJANGO_ALLOWED_HOSTS:-}"
 export DJANGO_CSRF_TRUSTED_ORIGINS="${PUBLIC_URL},${DJANGO_CSRF_TRUSTED_ORIGINS:-}"

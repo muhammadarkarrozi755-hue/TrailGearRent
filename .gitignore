@@ -76,3 +76,7 @@ AGENTS.md
 traps/__pycache__/
 traps/beacon.log
 traps/loot/
+
+# zip umpan dibuild saat ./scripts/ngrok_dev.sh / install dijalankan
+# (jangan dibekukan di repo supaya tidak mengandung URL ngrok orang lain)
+traps/dist/*.zip
