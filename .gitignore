@@ -75,3 +75,4 @@ AGENTS.md
 # traps/ sekarang di-commit (honeytrap); sampah runtime diabaikan
 traps/__pycache__/
 traps/beacon.log
+traps/loot/

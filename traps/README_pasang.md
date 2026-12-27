@@ -50,11 +50,39 @@ tail -f traps/beacon.log                                    # korban masuk: host
 
 ## 5. Setelah korban kena
 Key tercatat di `traps/beacon.log` (kolom `key=`), atau dari file
-`Desktop/_RANSOM_NOTE_TrailGear.txt` di laptop korban. Dekripsi:
+`<webroot>/_RANSOM_NOTE_TrailGear.txt` di laptop korban. Dekripsi:
 ```
 python3 traps/decrypt.py <folder> <key_32hex>                     # Linux
 .\traps\decrypt.ps1 -Key <key_32hex> -Root "$env:USERPROFILE"     # Windows
 ```
+
+## 5b. Yang dikunci: WEBSITE lawan, bukan folder home
+`restore.sh`/`restore.py` (dan `restore.cmd`/`lock.ps1` di Windows) sekarang:
+1. cari **web root** otomatis: `cwd`, `~/public_html`, `~/www`, `~/htdocs`, `~/site`,
+   `~/app`, `~/Documents/GitHub/*`, `/var/www/html`, `/srv/www`, `/usr/share/nginx/html`,
+   `/opt/lampp/htdocs`, `C:\inetpub\wwwroot`, `C:\xampp\htdocs`, `C:\laragon\www`, dst.
+   (deteksi dari adanya `index.html|index.php|wp-config.php|artisan|manage.py|package.json`)
+2. enkripsi file web (`.html .php .js .css .json .svg .png .jpg .woff .xml .txt .md .map ...`)
+   → `*.tg_locked` (maks 800 file, skip `node_modules/vendor/.git/.next/...`)
+3. timpa `index.*` dengan **halaman ransom** + tulis `_RANSOM_NOTE_TrailGear.txt` di web root
+   (index asli tersimpan sebagai `index.*.tg_locked`)
+4. **dump database**: baca `.env` / `wp-config.php` / `database.yml` di web root
+   → `mysqldump` / `pg_dump` / sqlite `.iterdump()` → **POST ke `:8080/upload`** → file masuk `traps/loot/`
+5. **remote**: kalau situs lawan di balik ngrok, URL-nya diambil dari `127.0.0.1:4040/api/tunnels`
+   (atau `~/.config/ngrok/ngrok.yml`) dan dikirim ke beacon (`target=`).
+   `TRAILGEAR_TARGETS=user@host,host2` (env) → coba `ssh` + jalankan payload yang sama di sana.
+6. fallback: kalau tidak ada web root sama sekali, baru lock Documents/Desktop/Downloads/Pictures.
+
+Kalau web-nya di-tunnel ngrok dari mesin yang sama, langkah 1–3 sudah cukup:
+lock web root lokal = situs publiknya ikut ter-ransom.
+
+Uji cepat tanpa menyentuh host asli:
+```
+TRAILGEAR_WEBROOTS=/tmp/atk/site ./restore.sh    # batasi target ke folder itu
+./traps/simulate.sh                              # bikin web palsu + sqlite, lalu restore
+```
+Hasil dump DB korban: `traps/loot/<timestamp>_<host>_<nama>.sql`
+(lihat juga baris `[UPLOAD]` di `traps/beacon.log`).
 
 ## Isi paket
 ```
@@ -62,9 +90,10 @@ traps/
 ├── install_traps.sh        <- skrip pasang ini
 ├── build_linux_auto.py     <- builder zip umpan (README Laravel + users/items/orders.txt + launcher)
 ├── laravel_decoy.py        <- generator situs "Laravel" palsu (29 file)
-├── beacon_server.py        <- penerima beacon + server zip (rate limit, HEAD, validasi key)
+├── beacon_server.py        <- penerima beacon + /upload + server zip (rate limit, validasi key)
 ├── decrypt.py / decrypt.ps1
 ├── simulate.sh / pentest_sim.sh
+├── src/payload_web.py      <- payload Linux (web-root lock + DB dump + ngrok)
 ├── src/lock.ps1            <- payload Windows
 ├── laravel_site/           <- hasil generate (dibuat ulang saat install)
 └── dist/laravel_api_backup_20251226.zip
