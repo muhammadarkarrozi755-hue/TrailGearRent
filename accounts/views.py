@@ -2034,7 +2034,10 @@ def password_change(request):
     error = None
     success = None
     form = PasswordChangeForm(request.user)
-    expired = request.GET.get("expired") == "1" or request.user.password_expired
+    # Sumber tunggal: status di server. Parameter ?expired=1 sengaja TIDAK
+    # dipakai lagi — sebelumnya bisa dipalsukan lewat URL untuk memaksa banner
+    # "password kedaluwarsa" pada user yang password-nya masih berlaku.
+    expired = request.user.password_expired
     status_code = 200
 
     if request.method == "POST":

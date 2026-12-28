@@ -29,7 +29,11 @@ class PasswordExpiryMiddleware:
             and not self._is_allowed(request)
             and user.password_expired
         ):
-            return redirect(f"{self.change_path}?expired=1")
+            # State "expired" TIDAK boleh dibawa lewat query string: klien bisa
+            # memalsukan ?expired=1 untuk memaksa banner "password kedaluwarsa".
+            # Halaman ganti password menurunkannya sendiri dari
+            # request.user.password_expired (otoritatif, sisi server).
+            return redirect(self.change_path)
 
         return self.get_response(request)
 

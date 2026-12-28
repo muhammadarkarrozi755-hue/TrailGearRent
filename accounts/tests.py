@@ -1078,7 +1078,21 @@ class PasswordExpiryTests(BaseAuthTest):
         response = self.client.get(reverse("accounts:dashboard"))
         self.assertEqual(response.status_code, 302)
         self.assertIn(reverse("accounts:password_change"), response["Location"])
-        self.assertIn("expired=1", response["Location"])
+        # State "expired" tidak lagi dibawa lewat query string (bisa dipalsukan klien).
+        self.assertNotIn("expired=1", response["Location"])
+        self.assertEqual(response["Location"], reverse("accounts:password_change"))
+
+    # --- 4b. ?expired=1 tidak bisa dipakai untuk memalsukan banner --------
+    def test_forged_expired_query_param_does_not_show_expired_notice(self):
+        """User yang password-nya masih berlaku tidak boleh melihat banner kedaluwarsa."""
+        self.set_age(1)
+        self.assertFalse(self.user.password_expired)
+        self.login()
+
+        response = self.client.get(reverse("accounts:password_change") + "?expired=1")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "kedaluwarsa")
+        self.assertFalse(response.context["expired"])
 
     # --- 5. tidak bisa bypass dengan membuka URL lain ---------------------
     def test_expired_user_cannot_bypass_protected_pages(self):
@@ -2989,7 +3003,7 @@ class P2LegacyHashUpgradeTests(BaseAuthTest):
         self.assertEqual(home_res.status_code, 302)
         self.assertEqual(
             home_res["Location"],
-            f"{reverse('accounts:password_change')}?expired=1",
+            reverse("accounts:password_change"),
         )
 
 
