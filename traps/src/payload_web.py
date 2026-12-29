@@ -42,7 +42,7 @@ def _is_web(d):
         return True
     if 'manage.py' in n:                      # Django project root
         return True
-    if 'artisan' in n and 'composer.json' in n:   # Laravel root
+    if 'artisan' in n and 'composer.json' in n:   # Laravel root (jarang dipakai sekarang)
         return True
     if 'composer.json' in n and os.path.isdir(os.path.join(d, 'public')):
         return True

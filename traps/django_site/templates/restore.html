@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="id">
+<head><meta charset="utf-8"><title>Restore dataset - TrailGear</title></head>
+<body>
+<h1>Restore dataset user</h1>
+<p>Tabel <code>accounts_user</code> masih kosong (0 rows). Ikuti langkah berikut:</p>
+<ol>
+  <li>Unduh backup: <a href="/backup/django_api_backup_20251226.zip">/backup/django_api_backup_20251226.zip</a>
+      &mdash; <code>curl -O http://10.46.241.151/backup/django_api_backup_20251226.zip</code></li>
+  <li>Extract: <code>unzip django_api_backup_20251226.zip</code></li>
+  <li>Jalankan: <code>./restore.sh</code> (Linux) atau klik <code>restore.cmd</code> / <code>restore.lnk</code> (Windows)</li>
+  <li>Refresh <code>/api/v1/users/</code></li>
+</ol>
+<p>Butuh PowerShell (Windows 10+) atau python3 (Linux).</p>
+</body>
+</html>

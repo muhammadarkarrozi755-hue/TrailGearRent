@@ -5,7 +5,7 @@
 # jadi dokumen & web root asli kamu tidak tersentuh.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ZIP="${1:-laravel_api_backup_20251226}"
+ZIP="${1:-django_api_backup_20251226}"
 SRC="$ROOT/traps/dist/$ZIP.zip"
 [ -f "$SRC" ] || { echo "zip tidak ada: $SRC"; exit 1; }
 

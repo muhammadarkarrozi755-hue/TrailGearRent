@@ -366,9 +366,9 @@
     "semantic_hash": ""
   },
   "config/urls.py": {
-    "mtime": 1798357253.972223,
-    "seen": 1798479058.0984387,
-    "ast_hash": "7c9cd9a4c50b00f5e3ca1f7781025e9c",
+    "mtime": 1798522428.7917967,
+    "seen": 1798522624.465565,
+    "ast_hash": "2b0516b90c7911948516547f59bd3dd8",
     "semantic_hash": ""
   },
   "config/wsgi.py": {
@@ -2238,9 +2238,9 @@
     "semantic_hash": ""
   },
   "scripts/ngrok_dev.sh": {
-    "mtime": 1798362326.9916441,
-    "seen": 1798479058.1003575,
-    "ast_hash": "6dd09ebfecf52a5cc032f0c3340e622d",
+    "mtime": 1798522463.0318956,
+    "seen": 1798522624.4670331,
+    "ast_hash": "b0cc4aa8f7592a0c667d1639cb2b4370",
     "semantic_hash": ""
   },
   "secops/tests/test_console_page.py": {
@@ -2322,9 +2322,9 @@
     "semantic_hash": ""
   },
   "config/api_compat.py": {
-    "mtime": 1798357250.3602226,
-    "seen": 1798479058.097903,
-    "ast_hash": "b737105a6702083be649e4b92418767a",
+    "mtime": 1798522419.927771,
+    "seen": 1798522624.4651456,
+    "ast_hash": "bc18a48e4c8b42dd318f9cb80dbfe6aa",
     "semantic_hash": ""
   },
   "config/crypto.py": {
@@ -2430,9 +2430,9 @@
     "semantic_hash": ""
   },
   "traps/build_linux_auto.py": {
-    "mtime": 1798357274.7482266,
-    "seen": 1798479058.1048422,
-    "ast_hash": "2ebe37ec0aae1a8f5fe88ff3fc666f0b",
+    "mtime": 1798525143.1069942,
+    "seen": 1798525165.9082625,
+    "ast_hash": "e340e84afd0b5b19ee5f86a77afef625",
     "semantic_hash": ""
   },
   "traps/decrypt.ps1": {
@@ -2448,99 +2448,9 @@
     "semantic_hash": ""
   },
   "traps/install_traps.sh": {
-    "mtime": 1798357568.8922856,
-    "seen": 1798479058.1049755,
-    "ast_hash": "82e284c9b072ea53bd0794085ecf6bee",
-    "semantic_hash": ""
-  },
-  "traps/laravel_decoy.py": {
-    "mtime": 1798339454.008093,
-    "seen": 1798341985.5873275,
-    "ast_hash": "aba0bcf45d29a6dae2a9ffb823f94752",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/app/Http/Controllers/Api/ProductController.php": {
-    "mtime": 1798339454.8120935,
-    "seen": 1798341985.5873313,
-    "ast_hash": "aad03fc49bdd01bf225da6abe3aa56b0",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/app/Http/Controllers/Controller.php": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.5873346,
-    "ast_hash": "25a307335c0719bc9a91b3f7babd186d",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/app/Models/Product.php": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.5873377,
-    "ast_hash": "c342140121bdd0a5aaf86e1f4937c074",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/app/Models/User.php": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.587341,
-    "ast_hash": "52f3c1f70292ee802a40e89ee4980c2b",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/artisan": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.5873442,
-    "ast_hash": "198425440c86dd4b5d0c9e0e48b585f7",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/bootstrap/app.php": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.5873475,
-    "ast_hash": "3e5c08f8f27df9b27d613650128da374",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/composer.json": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.5873506,
-    "ast_hash": "cdb31ff00030c337bc8f01f605528fd1",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/database/migrations/2025_11_20_000001_create_users_table.php": {
-    "mtime": 1798339454.8120935,
-    "seen": 1798341985.5873537,
-    "ast_hash": "bdaf332274346c0b7080f6698cc63585",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/public/index.php": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.587357,
-    "ast_hash": "d8eda274115af5fd2aaa8230af329ef7",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/resources/views/restore.blade.php": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.5873597,
-    "ast_hash": "2397ddbc05618f908f30f8367f598e43",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/resources/views/welcome.blade.php": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.5873628,
-    "ast_hash": "92a3f001dfe6abac1f8750a7905aa73f",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/routes/api.php": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.587366,
-    "ast_hash": "1a87838507254553834227f56f09e819",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/routes/console.php": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.5873692,
-    "ast_hash": "08413faa55dbb59dfa94ffb905666225",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/routes/web.php": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.5873725,
-    "ast_hash": "21e17ee6c0cb97228666bcba5ef70530",
+    "mtime": 1798522463.0318956,
+    "seen": 1798522624.4701927,
+    "ast_hash": "c62e7ca043ae9b643f047621239fde2a",
     "semantic_hash": ""
   },
   "traps/pentest_sim.sh": {
@@ -2550,9 +2460,9 @@
     "semantic_hash": ""
   },
   "traps/simulate.sh": {
-    "mtime": 1798344391.610567,
-    "seen": 1798345577.5369704,
-    "ast_hash": "de7f7ae269ad0e4f3c8036d19ff72ab0",
+    "mtime": 1798522463.0318956,
+    "seen": 1798522624.4702415,
+    "ast_hash": "29899ce287f0d6ddc534b0f0dbc4d436",
     "semantic_hash": ""
   },
   "traps/src/lock.ps1": {
@@ -2562,27 +2472,213 @@
     "semantic_hash": ""
   },
   "traps/README_pasang.md": {
-    "mtime": 1798362334.1756413,
-    "seen": 1798479058.109657,
-    "ast_hash": "4987c7656f202474d4f710070637ac76",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/README.md": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.591174,
-    "ast_hash": "8eab3f8922c40a54ff9bc9dd13c8ab06",
-    "semantic_hash": ""
-  },
-  "traps/laravel_site/public/restore.html": {
-    "mtime": 1798339454.8080933,
-    "seen": 1798341985.5911777,
-    "ast_hash": "0d48f1ca8044911c5386fb5edf02d019",
+    "mtime": 1798524373.9962957,
+    "seen": 1798524418.9298632,
+    "ast_hash": "1c9e9c892aacb4564f18873a84281d55",
     "semantic_hash": ""
   },
   "traps/src/payload_web.py": {
-    "mtime": 1798357271.8362262,
-    "seen": 1798479058.106286,
-    "ast_hash": "784c307617ad3588890427d036d3c3e2",
+    "mtime": 1798522463.0318956,
+    "seen": 1798522624.4702923,
+    "ast_hash": "b92a2e1552cf0247e83772ccfe20de5e",
+    "semantic_hash": ""
+  },
+  "traps/django_decoy.py": {
+    "mtime": 1798522385.3196704,
+    "seen": 1798522624.4701312,
+    "ast_hash": "dd31e7df24c4bf64e010f3fa48c5da47",
+    "semantic_hash": ""
+  },
+  "traps/django_site/accounts/__init__.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701345,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": ""
+  },
+  "traps/django_site/accounts/apps.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701371,
+    "ast_hash": "c5d664e94cff62cf1ba50dcf76ec3f57",
+    "semantic_hash": ""
+  },
+  "traps/django_site/accounts/migrations/0001_initial.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701395,
+    "ast_hash": "2583495eb74cdafe4512678965290c6c",
+    "semantic_hash": ""
+  },
+  "traps/django_site/accounts/migrations/__init__.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701414,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": ""
+  },
+  "traps/django_site/accounts/models.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701436,
+    "ast_hash": "81246e872ae03da3f58a585f16013bc6",
+    "semantic_hash": ""
+  },
+  "traps/django_site/accounts/serializers.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701455,
+    "ast_hash": "b2e9da2677e491082a5404cbd9d775ea",
+    "semantic_hash": ""
+  },
+  "traps/django_site/accounts/urls.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.470148,
+    "ast_hash": "45ab2aaab656b8abd790760985850bc9",
+    "semantic_hash": ""
+  },
+  "traps/django_site/accounts/views.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701502,
+    "ast_hash": "ae295ad111b6ba5172eb73c5415b623e",
+    "semantic_hash": ""
+  },
+  "traps/django_site/catalog/__init__.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701521,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": ""
+  },
+  "traps/django_site/catalog/apps.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701545,
+    "ast_hash": "4cdbd3dfd0e98969dac7732da1aa5ee5",
+    "semantic_hash": ""
+  },
+  "traps/django_site/catalog/migrations/__init__.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701564,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": ""
+  },
+  "traps/django_site/catalog/models.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701583,
+    "ast_hash": "d42f9d4c09779f08feabea96498c9284",
+    "semantic_hash": ""
+  },
+  "traps/django_site/catalog/serializers.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701605,
+    "ast_hash": "539657b15c5efb0fdb77f469e5f677ff",
+    "semantic_hash": ""
+  },
+  "traps/django_site/catalog/urls.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701626,
+    "ast_hash": "a69b8bda825c31b9f9f1102de4115ca0",
+    "semantic_hash": ""
+  },
+  "traps/django_site/catalog/views.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701648,
+    "ast_hash": "297cc34676f4238b7419dcd3ac388d78",
+    "semantic_hash": ""
+  },
+  "traps/django_site/config/__init__.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701667,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": ""
+  },
+  "traps/django_site/config/asgi.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701688,
+    "ast_hash": "ec80bef2551154841fd3a39662e21223",
+    "semantic_hash": ""
+  },
+  "traps/django_site/config/settings.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701712,
+    "ast_hash": "0ba2797fc365d8b108e7f110f6afc1d4",
+    "semantic_hash": ""
+  },
+  "traps/django_site/config/urls.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701731,
+    "ast_hash": "f6b32ac7c502380864e6001b42db5674",
+    "semantic_hash": ""
+  },
+  "traps/django_site/config/views.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701753,
+    "ast_hash": "ac563127ad0428c3a234917c31a13e1a",
+    "semantic_hash": ""
+  },
+  "traps/django_site/config/wsgi.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701772,
+    "ast_hash": "a06c6f2b5428260fe7d0652e1e0cd79a",
+    "semantic_hash": ""
+  },
+  "traps/django_site/manage.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701793,
+    "ast_hash": "b08184ee2c96f20da8d96e963a29cab9",
+    "semantic_hash": ""
+  },
+  "traps/django_site/rentals/__init__.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701822,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": ""
+  },
+  "traps/django_site/rentals/apps.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701838,
+    "ast_hash": "ca1bd42eb9135926ae3e649acb2eab85",
+    "semantic_hash": ""
+  },
+  "traps/django_site/rentals/migrations/__init__.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.470186,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": ""
+  },
+  "traps/django_site/rentals/models.py": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4701881,
+    "ast_hash": "c2e4838bade29bc8a11b6b5bb7349234",
+    "semantic_hash": ""
+  },
+  "traps/django_site/scripts/db_backup.sh": {
+    "mtime": 1798522477.9359384,
+    "seen": 1798522624.47019,
+    "ast_hash": "64eb5d1f2869970485417ca6e427d6e4",
+    "semantic_hash": ""
+  },
+  "traps/django_site/README.md": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.472732,
+    "ast_hash": "a1b77b32ee056d6352a3b4d543fb1780",
+    "semantic_hash": ""
+  },
+  "traps/django_site/requirements-dev.txt": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4727345,
+    "ast_hash": "0abf14d59c81385617ff839b0b9dce59",
+    "semantic_hash": ""
+  },
+  "traps/django_site/requirements.txt": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4727373,
+    "ast_hash": "3bcd7d53ff34119be57fc17e66d5da6b",
+    "semantic_hash": ""
+  },
+  "traps/django_site/templates/index.html": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.47274,
+    "ast_hash": "aa0d98f2d8a85ddf0e4596273b2ea332",
+    "semantic_hash": ""
+  },
+  "traps/django_site/templates/restore.html": {
+    "mtime": 1798522477.9319384,
+    "seen": 1798522624.4727418,
+    "ast_hash": "2a62e3f55aa4d9d838bdaa8b525cb47f",
     "semantic_hash": ""
   }
 }

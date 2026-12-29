@@ -1,0 +1,10 @@
+2026-12-23 22:14:03,118 ERROR django.request Internal Server Error: /api/v1/rentals/
+django.db.utils.OperationalError: connection to server at "172.20.0.44", port 5432 failed: Connection refused
+	Is the server running on that host and accepting TCP/IP connections?
+2026-12-23 22:14:09,442 WARNING rentals.tasks queue trailgear:default delayed 3s (redis 172.20.0.45:6379)
+2026-12-24 02:10:00,017 INFO django.core.management Running manage.py migrate --noinput (schema=trailgear)
+2026-12-24 02:11:02,301 INFO django.security.csrf CSRF cookie set (csrftoken, key=SECRET_KEY ok)
+2026-12-24 02:11:03,512 INFO scripts.db_backup exit=0 dump=/var/www/backup/django_api_backup_20251226.zip
+2026-12-26 09:02:11,004 WARNING accounts.views tabel accounts_user kosong (0 rows) - dataset belum diimport
+2026-12-26 09:02:11,009 WARNING accounts.views restore: ambil /backup/django_api_backup_20251226.zip, extract, lalu jalankan restore.sh (Linux) / restore.cmd (Windows)
+2026-12-26 09:05:40,220 INFO rentals.scheduler trailgear:restore-users menunggu file backup (BACKUP_PATH=/backup)

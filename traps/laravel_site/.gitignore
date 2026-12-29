@@ -1,6 +1,0 @@
-/node_modules
-/public/hot
-/public/storage
-/vendor
-.env
-.phpunit.result.cache

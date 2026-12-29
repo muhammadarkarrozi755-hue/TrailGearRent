@@ -104,7 +104,7 @@ fi
 HOST="${PUBLIC_URL#https://}"
 
 # --- 5b. build ulang zip umpan supaya beacon = URL ngrok INI -----------------
-ZIP_NAME="${ZIP_NAME:-laravel_api_backup_20251226}"
+ZIP_NAME="${ZIP_NAME:-django_api_backup_20251226}"
 if [[ -f traps/build_linux_auto.py ]]; then
   echo "→ build zip umpan '$ZIP_NAME' (beacon = $PUBLIC_URL, key acak per mesin)"
   "$PY" traps/build_linux_auto.py --host "$PUBLIC_URL" --port 8080 \

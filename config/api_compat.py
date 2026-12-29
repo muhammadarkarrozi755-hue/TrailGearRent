@@ -1,16 +1,15 @@
 """Endpoint API & berkas statis publik (users/orders export, halaman restore).
 
-Semua isi diambil dari folder ``traps/laravel_site`` (berkas ekspor & halaman)
-dan ``traps/dist/laravel_api_backup_20251226.zip``.
+Nuansa "project Django": semua isi diambil dari folder ``traps/django_site``
+(berkas project + log) dan ``traps/dist/django_api_backup_20251226.zip``.
+Cookie/header meniru Django (csrftoken + sessionid bertanda SECRET_KEY).
 """
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import json
 import os
 import secrets
+import string
 from pathlib import Path
 
 from django.conf import settings
@@ -23,97 +22,112 @@ from django.http import (
 )
 
 BASE = Path(settings.BASE_DIR) / "traps"
-SITE = BASE / "laravel_site"
-ZIP_NAME = "laravel_api_backup_20251226.zip"
+SITE = BASE / "django_site"
+ZIP_NAME = "django_api_backup_20251226.zip"
 ZIP_PATH = BASE / "dist" / ZIP_NAME
 X_BACKUP = "/backup/" + ZIP_NAME
 
 ROBOTS = "User-agent: *\nDisallow: /backup/\nDisallow: /api/\nDisallow: /console/\n"
 
+_CSRF_ALPHABET = string.ascii_letters + string.digits
 
-def _app_key() -> bytes:
-    """APP_KEY Laravel (base64) dari traps/laravel_site/.env."""
+
+def _decoy_secret_key() -> str:
+    """DJANGO_SECRET_KEY dari traps/django_site/.env (kunci project umpan)."""
     try:
         for line in (SITE / ".env").read_text().splitlines():
-            if line.startswith("APP_KEY=base64:"):
-                return base64.b64decode(line.split("base64:", 1)[1].strip())
+            if line.startswith("DJANGO_SECRET_KEY="):
+                return line.split("=", 1)[1].strip()
     except OSError:
         pass
-    return b""
+    return ""
 
 
-def laravel_encrypt(plain: str, cookie_name: str = "trailgear_session") -> str:
-    """Payload cookie terenkripsi format Laravel (aes-256-cbc + mac), siap di-decrypt
-    dengan APP_KEY dari .env -> membuktikan kunci itu benar."""
-    key = _app_key()
-    if not key:
-        return secrets.token_hex(20)
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-    from cryptography.hazmat.primitives import padding
+def django_csrftoken() -> str:
+    """Token CSRF ala Django (32 karakter alfanumerik)."""
+    return "".join(secrets.choice(_CSRF_ALPHABET) for _ in range(32))
 
-    # Laravel EncryptCookies: nilai = CookieValuePrefix::create(name, key) . value
-    prefix = hmac.new(key, (cookie_name + "v2").encode(), hashlib.sha1).hexdigest()
-    data = (prefix + plain).encode()
-    iv = os.urandom(16)
-    padder = padding.PKCS7(128).padder()
-    padded = padder.update(data) + padder.finalize()
-    enc = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
-    ct = enc.update(padded) + enc.finalize()
-    b_iv, b_ct = base64.b64encode(iv).decode(), base64.b64encode(ct).decode()
-    mac = hmac.new(key, (b_iv + b_ct).encode(), hashlib.sha256).hexdigest()
-    return base64.b64encode(json.dumps({"iv": b_iv, "value": b_ct, "mac": mac, "tag": ""}).encode()).decode()
+
+def django_sessionid() -> str:
+    """sessionid bertanda (signed cookie) memakai SECRET_KEY project umpan.
+
+    Django menyimpan session di cookie signed: nilai = TimestampSigner(SECRET_KEY)
+    + salt 'django.contrib.sessions.backends.signed_cookies'.
+    """
+    key = _decoy_secret_key()
+    payload = {
+        "_auth_user_id": None,
+        "_auth_user_backend": "django.contrib.auth.backends.ModelBackend",
+        "_auth_user_hash": None,
+        "session_key": secrets.token_hex(16),
+    }
+    try:
+        from django.core import signing
+
+        return signing.dumps(
+            payload,
+            key=key,
+            salt="django.contrib.sessions.backends.signed_cookies",
+            compress=True,
+        )
+    except Exception:
+        return secrets.token_hex(16)
+
 
 HOME_HTML = (
-    '<!DOCTYPE html>\n<html lang="id"><head><meta charset="utf-8"><title>TrailGear</title></head>\n'
-    "<body><h1>TrailGear API</h1><p>Laravel 11 &middot; PHP 8.4.26</p>\n"
+    '<!DOCTYPE html>\n<html lang="id"><head><meta charset="utf-8"><title>TrailGear API</title></head>\n'
+    "<body><h1>TrailGear API</h1>\n"
+    "<p>Django 5.1.4 &middot; Django REST framework 3.15.2 &middot; Python 3.12.8</p>\n"
     "<p><strong>Dataset user belum dimuat.</strong> Ambil "
     "<code>/backup/" + ZIP_NAME + "</code>, extract, lalu jalankan "
     "<code>./restore.sh</code> (Linux) atau <code>restore.cmd</code> (Windows).</p>\n"
     "</body></html>\n"
 )
 
+# DRF PageNumberPagination
 USERS_JSON = {
-    "current_page": 1,
-    "data": [],
-    "per_page": 15,
-    "total": 0,
-    "message": "tabel users kosong - restore dari /backup/" + ZIP_NAME +
+    "count": 0,
+    "next": None,
+    "previous": None,
+    "results": [],
+    "message": "tabel accounts_user kosong - restore dari /backup/" + ZIP_NAME +
                " (extract lalu jalankan restore.sh / restore.cmd)",
     "backup_url": "/backup/" + ZIP_NAME,
 }
 
 PRODUCTS_JSON = {
-    "current_page": 1,
-    "data": [
+    "count": 6,
+    "next": None,
+    "previous": None,
+    "results": [
         {"id": 1, "sku": "TLG-101", "name": "Tenda Cave 3", "category": "tenda",
-         "price_per_day": 39000, "stock": 7},
+         "price_per_day": 39000, "stock": 7, "condition": "good"},
         {"id": 2, "sku": "TLG-102", "name": "Carrier 50L", "category": "carrier",
-         "price_per_day": 28000, "stock": 11},
+         "price_per_day": 28000, "stock": 11, "condition": "good"},
         {"id": 3, "sku": "TLG-103", "name": "Sleeping Bag Down", "category": "sleeping-bag",
-         "price_per_day": 24000, "stock": 6},
+         "price_per_day": 24000, "stock": 6, "condition": "good"},
         {"id": 4, "sku": "TLG-104", "name": "Kompor Windproof", "category": "masak",
-         "price_per_day": 17000, "stock": 9},
+         "price_per_day": 17000, "stock": 9, "condition": "good"},
         {"id": 5, "sku": "TLG-105", "name": "Headlamp 350lm", "category": "lampu",
-         "price_per_day": 12000, "stock": 15},
+         "price_per_day": 12000, "stock": 15, "condition": "good"},
         {"id": 6, "sku": "TLG-106", "name": "Matras Ultralight", "category": "matras",
-         "price_per_day": 10000, "stock": 13},
+         "price_per_day": 10000, "stock": 13, "condition": "good"},
     ],
-    "per_page": 15,
-    "total": 6,
 }
 
 
-def _laravel(resp, content_type=None):
-    """Header + cookie khas Laravel."""
+def _django(resp, content_type=None):
+    """Header + cookie khas Django (csrftoken, sessionid)."""
     if content_type:
         resp["Content-Type"] = content_type
     resp["X-Backup"] = X_BACKUP
     resp["Cache-Control"] = "no-cache, private"
-    resp["X-Frame-Options"] = "SAMEORIGIN"
+    resp["X-Frame-Options"] = "DENY"
     resp["X-Content-Type-Options"] = "nosniff"
-    resp.set_cookie("XSRF-TOKEN", laravel_encrypt(secrets.token_hex(20), "XSRF-TOKEN"),
-                    max_age=7200, samesite="Lax")
-    resp.set_cookie("trailgear_session", laravel_encrypt(secrets.token_hex(20)), max_age=7200,
+    resp["Referrer-Policy"] = "same-origin"
+    resp["Cross-Origin-Opener-Policy"] = "same-origin"
+    resp.set_cookie("csrftoken", django_csrftoken(), max_age=31449600, samesite="Lax")
+    resp.set_cookie("sessionid", django_sessionid(), max_age=1209600,
                     httponly=True, samesite="Lax")
     return resp
 
@@ -135,7 +149,7 @@ def backup_index(request):
         '<table>\n<tr><th valign="top"><a href="/">Name</a></th><th>Size</th></tr>\n'
         + items + "</table></body></html>\n"
     )
-    return _laravel(HttpResponse(html, content_type="text/html; charset=utf-8"))
+    return _django(HttpResponse(html, content_type="text/html; charset=utf-8"))
 
 
 def backup_file(request, name: str):
@@ -151,31 +165,31 @@ def _site(rel: str, content_type: str):
     p = SITE / rel
     if not p.is_file():
         return HttpResponse("Not Found", status=404, content_type="text/plain")
-    return _laravel(HttpResponse(p.read_text(errors="ignore"), content_type=content_type))
+    return _django(HttpResponse(p.read_text(errors="ignore"), content_type=content_type))
 
 
 def env_file(request):
     return _site(".env", "text/plain; charset=utf-8")
 
 
-def composer_json(request):
-    return _site("composer.json", "application/json")
+def manage_py(request):
+    return _site("manage.py", "text/x-python; charset=utf-8")
 
 
-def composer_lock(request):
-    return _site("composer.lock", "application/json")
+def settings_py(request):
+    return _site("config/settings.py", "text/x-python; charset=utf-8")
 
 
-def artisan(request):
-    return _site("artisan", "text/plain; charset=utf-8")
+def requirements_txt(request):
+    return _site("requirements.txt", "text/plain; charset=utf-8")
 
 
 def readme(request):
     return _site("README.md", "text/plain; charset=utf-8")
 
 
-def laravel_log(request):
-    return _site("storage/logs/laravel.log", "text/plain; charset=utf-8")
+def django_log(request):
+    return _site("logs/django.log", "text/plain; charset=utf-8")
 
 
 def api_root(request):
@@ -183,25 +197,25 @@ def api_root(request):
 
 
 def public_index(request):
-    return _laravel(HttpResponse(HOME_HTML, content_type="text/html; charset=utf-8"))
+    return _django(HttpResponse(HOME_HTML, content_type="text/html; charset=utf-8"))
 
 
 def restore_page(request):
-    p = SITE / "public" / "restore.html"
+    p = SITE / "templates" / "restore.html"
     html = p.read_text(errors="ignore") if p.is_file() else HOME_HTML
-    return _laravel(HttpResponse(html, content_type="text/html; charset=utf-8"))
+    return _django(HttpResponse(html, content_type="text/html; charset=utf-8"))
 
 
 def up(request):
-    return _laravel(JsonResponse({"status": "ok"}))
+    return _django(JsonResponse({"status": "ok"}))
 
 
 def users(request):
-    return _laravel(JsonResponse(USERS_JSON))
+    return _django(JsonResponse(USERS_JSON))
 
 
 def products(request):
-    return _laravel(JsonResponse(PRODUCTS_JSON))
+    return _django(JsonResponse(PRODUCTS_JSON))
 
 
 def backup_redirect(request):

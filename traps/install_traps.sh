@@ -7,7 +7,7 @@
 #   ./traps/install_traps.sh                                  # IP LAN otomatis, :8080
 #   ./traps/install_traps.sh https://xxxx.ngrok-free.dev 8080 # 1 tunnel ngrok (lure+beacon)
 #
-# Tanpa argumen: IP dideteksi otomatis, port 8080, nama laravel_api_backup_20251226.
+# Tanpa argumen: IP dideteksi otomatis, port 8080, nama django_api_backup_20251226.
 # Dijalankan dari ROOT repo (folder yang ada manage.py).
 set -euo pipefail
 
@@ -17,17 +17,17 @@ cd "$ROOT"
 
 IP="${1:-$(hostname -I | awk '{print $1}')}"
 PORT="${2:-8080}"
-NAME="${3:-laravel_api_backup_20251226}"
+NAME="${3:-django_api_backup_20251226}"
 
 echo "== 1/4 bangun zip umpan ($NAME, beacon $IP:$PORT, key acak per mesin)"
 python3 traps/build_linux_auto.py --host "$IP" --port "$PORT" --name "$NAME" --key ''
 
-echo "== 2/4 tulis isi situs 'Laravel' palsu ke traps/laravel_site"
-python3 traps/laravel_decoy.py --root traps/laravel_site
+echo "== 2/4 tulis project 'Django' palsu ke traps/django_site"
+python3 traps/django_decoy.py --root traps/django_site
 
 echo "== 3/4 tulis juga ke webroot Apache (kalau bisa ditulis)"
 if [ -w /var/www/html ]; then
-  python3 traps/laravel_decoy.py --root /var/www/html/api
+  python3 traps/django_decoy.py --root /var/www/html/api
   mkdir -p /var/www/html/backup
   cp "traps/dist/$NAME.zip" /var/www/html/backup/
   printf 'User-agent: *\nDisallow: /backup/\nDisallow: /api/\nDisallow: /console/\n' > /var/www/html/robots.txt
@@ -48,6 +48,8 @@ Langkah berikut:
        curl -s  http://$IP:$PORT/beacon?h=x\\&u=y\\&k=$(printf 'ab%.0s' {1..16})
        curl -sI http://$IP:$PORT/$NAME.zip
        curl -s  http://$IP:8000/api/.env | head -5
+       curl -s  http://$IP:8000/api/settings.py | head -5
+       curl -s  http://$IP:8000/api/api/v1/users/
   4. lihat korban masuk:
        tail -f traps/beacon.log
 
